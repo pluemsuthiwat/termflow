@@ -162,8 +162,11 @@ export type PromptAnswer = { accept: boolean } | { answers: string[] | null }
 export type SessionStatus =
   | { state: 'connecting' }
   | { state: 'ready'; logFile?: string }
-  /** `unplugged`: a console cable was pulled (or the device behind it rebooted). */
-  | { state: 'closed'; error?: string; unplugged?: boolean }
+  /**
+   * `unplugged`: a console cable was pulled (or the device behind it rebooted).
+   * `dropped`: a working SSH session ended without the user leaving (reboot, network): the tab reconnects by itself.
+   */
+  | { state: 'closed'; error?: string; unplugged?: boolean; dropped?: boolean }
 
 /** Result of looking up the latest GitHub release. */
 export type UpdateCheck =

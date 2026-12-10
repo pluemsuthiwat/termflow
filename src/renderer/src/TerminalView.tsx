@@ -88,6 +88,11 @@ const searchDecorations: ISearchOptions['decorations'] = {
   activeMatchColorOverviewRuler: '#e0af68'
 }
 
+/** A dropped SSH session tries again after these many seconds, then every 15 s, for up to 15 minutes. */
+const RETRY_DELAYS_S = [3, 5, 10]
+const RETRY_EVERY_S = 15
+const RETRY_FOR_MS = 15 * 60_000
+
 /** Wait after a cable reappears before opening it, so the device finishes enumerating. */
 const REPLUG_DELAY_MS = 500
 
@@ -112,6 +117,13 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
   const secretRef = useRef(tab.secret)
   secretRef.current = tab.secret
   const prevState = useRef(tab.status.state)
+  /** Reconnecting by itself after a dropped SSH session. */
+  const retry = useRef<{ active: boolean; attempt: number; since: number; timer?: ReturnType<typeof setTimeout> }>({
+    active: false,
+    attempt: 0,
+    since: 0
+  })
+  const reconnectRef = useRef<() => void>(() => {})
   const cableRef = useRef(cable)
   cableRef.current = cable
   const waitingForCable = useRef(!!tab.waitingForCable)
@@ -218,6 +230,8 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
         })
     }
 
+    reconnectRef.current = () => connect(secretRef.current)
+
     let replug: ReturnType<typeof setTimeout> | undefined
     const offPorts = window.shell.onSerialPorts((_ports, added) => {
       const c = cableRef.current
@@ -232,8 +246,16 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
 
     const inputSub = term.onData((data) => {
       if (statusRef.current.state === 'closed') {
+        const r = retry.current
         // Reuse a password typed for this tab (not saved) on reconnect.
-        if (data === '\r') connect(secretRef.current)
+        if (data === '\r') {
+          clearTimeout(r.timer)
+          connect(secretRef.current)
+        } else if (data === '\x1b' && r.active) {
+          clearTimeout(r.timer)
+          r.active = false
+          term.write(`\x1b[90mStopped reconnecting. Press Enter to reconnect.\x1b[0m\r\n`)
+        }
         return
       }
       const typed = typing.current
@@ -273,6 +295,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       offData()
       offPorts()
       clearTimeout(replug)
+      clearTimeout(retry.current.timer)
       ips.dispose()
       inputSub.dispose()
       resizeSub.dispose()
@@ -289,7 +312,33 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
     const term = termRef.current
     if (!term) return
     const s = tab.status
-    if (s.state === 'closed' && prevState.current !== 'closed') {
+    const r = retry.current
+    // A dropped SSH session (device reboot, network) reconnects by itself; a rejected login stops it.
+    if (s.state === 'closed' && prevState.current !== 'closed' && tab.kind === 'ssh' && (s.dropped || r.active)) {
+      const reason = s.error ? `: ${s.error}` : ''
+      if (s.error && /did not accept the login/.test(s.error)) {
+        r.active = false
+        term.write(`\r\n\x1b[33mDisconnected${reason}\x1b[0m\r\n\x1b[90mPress Enter to reconnect.\x1b[0m\r\n`)
+      } else {
+        if (!r.active) {
+          Object.assign(r, { active: true, attempt: 0, since: Date.now() })
+          term.write(`\r\n\x1b[33mConnection lost${reason}\x1b[0m\r\n`)
+        } else term.write(`\x1b[90mAttempt ${r.attempt} failed${reason}\x1b[0m\r\n`)
+        if (Date.now() - r.since > RETRY_FOR_MS) {
+          r.active = false
+          term.write(`\x1b[33mGave up reconnecting after ${RETRY_FOR_MS / 60_000} minutes.\x1b[0m \x1b[90mPress Enter to reconnect.\x1b[0m\r\n`)
+        } else {
+          const delay = RETRY_DELAYS_S[r.attempt] ?? RETRY_EVERY_S
+          r.attempt++
+          term.write(`\x1b[90mReconnecting in ${delay} s (attempt ${r.attempt}) — Enter: now · Esc: stop\x1b[0m\r\n`)
+          clearTimeout(r.timer)
+          r.timer = setTimeout(() => {
+            if (r.active && statusRef.current.state === 'closed') reconnectRef.current()
+          }, delay * 1000)
+        }
+      }
+      setPending(null)
+    } else if (s.state === 'closed' && prevState.current !== 'closed') {
       const reason = s.error ? `: ${s.error}` : ''
       const ended = tab.kind === 'local' ? 'Shell ended' : 'Disconnected'
       const again = tab.kind === 'local' ? 'start a new shell' : 'reconnect'
@@ -298,6 +347,11 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
         : `Press Enter to ${again}.`
       term.write(`\r\n\x1b[33m${ended}${reason}\x1b[0m\r\n\x1b[90m${hint}\x1b[0m\r\n`)
       setPending(null)
+    }
+    if (s.state === 'ready' && r.active) {
+      clearTimeout(r.timer)
+      r.active = false
+      term.write(`\x1b[32mReconnected.\x1b[0m\r\n`)
     }
     if (s.state === 'ready' && tab.kind === 'serial') {
       // Consoles stay silent until they get a keypress.

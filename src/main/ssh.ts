@@ -12,6 +12,7 @@ import type {
 import { AUTH_FAILED, LOGIN_CANCELLED, type ConnectRequest, type Host, type LoginRequest, type PromptAnswer, type PromptRequest } from '../shared/types'
 import { data, openLog, send, status, type SessionLog } from './session-io'
 import { addMissingDhGroups } from './dh-groups'
+import { describeError } from './ssh-errors'
 import * as store from './store'
 
 // ssh2 is required (not imported) so it loads after the patch; imports are hoisted.
@@ -63,6 +64,24 @@ interface Session {
   log?: SessionLog
   /** Logged in via login(), waiting for its tab to open the shell. */
   unclaimed?: NodeJS.Timeout
+  /** The line being typed, and the last one sent with Enter (to tell "exit" from a dropped link). */
+  typing: string
+  lastLine?: { text: string; at: number }
+  /** The device reported the shell's exit status: it ended on purpose. */
+  exited?: boolean
+  /** close() was called: the user closed the tab. */
+  closing?: boolean
+}
+
+/** Typed shortly before the session ended: the user left. Same words on any vendor's CLI. */
+const LEAVE = /^(exit|logout|quit|bye)$/i
+const LEFT_WITHIN_MS = 10_000
+
+/** A session that was working ended without the user leaving or closing it. */
+function wasDropped(s: Session | undefined): boolean {
+  if (!s?.stream || s.exited || s.closing) return false
+  const left = s.lastLine && LEAVE.test(s.lastLine.text) && Date.now() - s.lastLine.at < LEFT_WITHIN_MS
+  return !left
 }
 
 const sessions = new Map<string, Session>()
@@ -185,7 +204,7 @@ function authenticate(req: LoginRequest, strict: boolean): Promise<void> {
   }
 
   const client = new Client()
-  const session: Session = { client, host }
+  const session: Session = { client, host, typing: '' }
   sessions.set(req.sessionId, session)
   status(req.sessionId, { state: 'connecting' })
 
@@ -277,7 +296,7 @@ function authenticate(req: LoginRequest, strict: boolean): Promise<void> {
 
     client.on('error', (err) => {
       const level = (err as Error & { level?: string }).level
-      const message = describeError(err)
+      const message = describeError(err, { host: host.host, port: host.port })
       fail(
         cancelled
           ? LOGIN_CANCELLED
@@ -285,31 +304,22 @@ function authenticate(req: LoginRequest, strict: boolean): Promise<void> {
             ? AUTH_FAILED
             : message
       )
-      status(req.sessionId, { state: 'closed', error: message })
+      status(req.sessionId, { state: 'closed', error: message, dropped: wasDropped(sessions.get(req.sessionId)) || undefined })
     })
 
     client.on('close', () => {
       fail(passwordRejected ? AUTH_FAILED : cancelled ? LOGIN_CANCELLED : 'Connection closed')
       cancelPrompts(req.sessionId)
       const s = sessions.get(req.sessionId)
+      const dropped = wasDropped(s)
       clearTimeout(s?.unclaimed)
       s?.log?.end()
       sessions.delete(req.sessionId)
-      status(req.sessionId, { state: 'closed' })
+      status(req.sessionId, { state: 'closed', dropped: dropped || undefined })
     })
 
     client.connect(config)
   })
-}
-
-// macOS blocks LAN connections from apps without Local Network permission and reports
-// it as "no route to host", even when the host answers ping from Terminal.
-function describeError(err: Error): string {
-  const code = (err as NodeJS.ErrnoException).code
-  if (code === 'EHOSTUNREACH' && process.platform === 'darwin') {
-    return `${err.message}. If this host is on your local network, allow Termflow in System Settings › Privacy & Security › Local Network, then try again.`
-  }
-  return err.message
 }
 
 function openShell(sessionId: string, session: Session, rows: number, cols: number): void {
@@ -328,6 +338,7 @@ function openShell(sessionId: string, session: Session, rows: number, cols: numb
     }
     stream.on('data', onData)
     stream.stderr.on('data', onData)
+    stream.on('exit', () => (session.exited = true))
     stream.on('close', () => client.end())
     status(sessionId, { state: 'ready', logFile: session.log?.file })
   })
@@ -360,7 +371,18 @@ export async function connect(req: ConnectRequest): Promise<void> {
 }
 
 export function write(sessionId: string, data: string): void {
-  sessions.get(sessionId)?.stream?.write(data)
+  const s = sessions.get(sessionId)
+  if (!s?.stream) return
+  s.stream.write(data)
+  // Follow the typed line, roughly: enough to recognise "exit" and friends.
+  for (const ch of data) {
+    if (ch === '\r' || ch === '\n') {
+      s.lastLine = { text: s.typing.trim(), at: Date.now() }
+      s.typing = ''
+    } else if (ch === '\x7f' || ch === '\b') s.typing = s.typing.slice(0, -1)
+    else if (ch === '\x03' || ch === '\x15') s.typing = ''
+    else if (ch >= ' ' && s.typing.length < 200) s.typing += ch
+  }
 }
 
 export function resize(sessionId: string, rows: number, cols: number): void {
@@ -369,7 +391,9 @@ export function resize(sessionId: string, rows: number, cols: number): void {
 
 export function close(sessionId: string): void {
   cancelPrompts(sessionId)
-  sessions.get(sessionId)?.client.end()
+  const s = sessions.get(sessionId)
+  if (s) s.closing = true
+  s?.client.end()
 }
 
 /** Sessions with a shell open, e.g. "SSH: core-sw-01". */

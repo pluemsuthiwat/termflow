@@ -307,7 +307,10 @@ test.describe('algorithms & connectivity', () => {
     const { h, win } = await setup({})
     await server!.stop()
     await connectTo(win, h.name, 'cisco123')
-    await expect(win.locator('.modal [role=alert]')).toContainText('ECONNREFUSED')
+    const alert = win.locator('.modal [role=alert]')
+    // Plain words first, the original message kept at the end.
+    await expect(alert).toContainText(`127.0.0.1:${h.port} refused the connection: nothing is accepting SSH on port ${h.port}.`)
+    await expect(alert).toContainText('ECONNREFUSED')
     await expect(win.locator('.tab:not(.home)')).toHaveCount(0)
   })
 })

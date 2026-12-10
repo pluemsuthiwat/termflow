@@ -169,16 +169,63 @@ test.describe('terminal session', () => {
     test.info().annotations.push({ type: 'show tech', description: `${elapsed} ms` })
   })
 
-  test('server-side disconnect is shown and Enter reconnects', async () => {
+  test('a dropped session (reboot, network) reconnects by itself', async () => {
     const { h, win, server } = await setup()
     await connectTo(win, h.name, 'cisco123')
     await expectReady(win)
     server.kickAll()
     await expect(win.locator('.tab.active .dot.closed')).toBeVisible()
-    await expect(activeTerm(win)).toContainText('Press Enter to reconnect')
-    await win.keyboard.press('Enter')
+    await expect(activeTerm(win)).toContainText('Connection lost')
+    await expect(activeTerm(win)).toContainText('Reconnecting in 3 s (attempt 1)')
+    // No key pressed: it comes back on its own.
+    await expect(activeTerm(win)).toContainText('Reconnected.', { timeout: 15_000 })
     await expectReady(win)
     expect(shellCount()).toBe(2)
+  })
+
+  test('Enter reconnects at once; Esc stops trying', async () => {
+    const { h, win, server } = await setup()
+    await connectTo(win, h.name, 'cisco123')
+    await expectReady(win)
+    server.kickAll()
+    await expect(activeTerm(win)).toContainText('Reconnecting in 3 s')
+    await win.keyboard.press('Enter')
+    await expect(activeTerm(win)).toContainText('Reconnected.')
+    expect(shellCount()).toBe(2)
+
+    server.kickAll()
+    await expect(activeTerm(win)).toContainText('Reconnecting in 3 s')
+    await win.keyboard.press('Escape')
+    await expect(activeTerm(win)).toContainText('Stopped reconnecting. Press Enter to reconnect.')
+    await win.waitForTimeout(4000)
+    expect(shellCount()).toBe(2)
+    await expect(win.locator('.tab.active .dot.closed')).toBeVisible()
+  })
+
+  test('while the device is still down, each failed attempt says why and waits longer', async () => {
+    const { h, win, server } = await setup()
+    await connectTo(win, h.name, 'cisco123')
+    await expectReady(win)
+    await server.stop()
+    await expect(activeTerm(win)).toContainText('Connection lost')
+    await expect(activeTerm(win)).toContainText('Reconnecting in 3 s (attempt 1)')
+    await expect(activeTerm(win)).toContainText('Attempt 1 failed', { timeout: 10_000 })
+    await expect(activeTerm(win)).toContainText('refused the connection')
+    await expect(activeTerm(win)).toContainText('Reconnecting in 5 s (attempt 2)')
+    await win.keyboard.press('Escape')
+    await expect(activeTerm(win)).toContainText('Stopped reconnecting')
+  })
+
+  test('leaving with exit does not reconnect', async () => {
+    const { h, win } = await setup()
+    await connectTo(win, h.name, 'cisco123')
+    await expectReady(win)
+    await typeLine(win, 'exit')
+    await expect(win.locator('.tab.active .dot.closed')).toBeVisible()
+    await expect(activeTerm(win)).toContainText('Press Enter to reconnect')
+    await win.waitForTimeout(4000)
+    await expect(activeTerm(win)).not.toContainText('Reconnecting')
+    expect(shellCount()).toBe(1)
   })
 })
 

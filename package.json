@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "postinstall": "chmod +x node_modules/node-pty/prebuilds/*/spawn-helper 2>/dev/null || true",
     "test": "electron-vite build && playwright test",
-    "test:terminal": "electron-vite build && playwright test tests/terminal.spec.ts tests/local.spec.ts tests/highlight.spec.ts tests/session.spec.ts tests/auth.spec.ts tests/log-stamp.spec.ts",
+    "test:terminal": "electron-vite build && playwright test tests/terminal.spec.ts tests/local.spec.ts tests/highlight.spec.ts tests/session.spec.ts tests/auth.spec.ts tests/log-stamp.spec.ts tests/ssh-errors.spec.ts",
     "test:serial": "electron-vite build && playwright test tests/serial.spec.ts",
     "test:tftp": "electron-vite build && playwright test tests/tftp.spec.ts",
     "test:hosts": "electron-vite build && playwright test tests/ui.spec.ts tests/sidebar.spec.ts tests/dashboard.spec.ts",
