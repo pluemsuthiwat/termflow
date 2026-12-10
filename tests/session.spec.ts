@@ -143,7 +143,11 @@ test.describe('terminal session', () => {
     expect(log).not.toContain('\x1b')
     expect(log).not.toContain('\r')
     expect(log).not.toContain('--More--')
-    expect(log).toMatch(/line-one\nline-two/)
+    expect(log).toMatch(/line-one\n\[[\d-]+ [\d:]+\] line-two/)
+    // Every line that has text starts with the time it arrived.
+    const lines = log.split('\n').filter(Boolean)
+    expect(lines.length).toBeGreaterThan(3)
+    for (const l of lines) expect(l).toMatch(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] /)
   })
 
   test('large output (~6 MB show tech) arrives completely and the UI stays responsive', async () => {
@@ -161,7 +165,7 @@ test.describe('terminal session', () => {
     const logFile = fs.readdirSync(path.join(dataDir, 'logs', 'ssh'))[0]
     const log = fs.readFileSync(path.join(dataDir, 'logs', 'ssh', logFile), 'utf8')
     expect(log).toContain('END-OF-SHOW-TECH')
-    expect(log.split('\n').filter((l) => l === 'x'.repeat(98))).toHaveLength(60000)
+    expect(log.split('\n').filter((l) => l.endsWith('] ' + 'x'.repeat(98)))).toHaveLength(60000)
     test.info().annotations.push({ type: 'show tech', description: `${elapsed} ms` })
   })
 

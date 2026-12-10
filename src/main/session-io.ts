@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { SessionStatus } from '../shared/types'
+import { fileStampOf, lineStamper } from './log-stamp'
 import * as store from './store'
 
 // Plumbing shared by SSH and serial sessions: events to the window and session logs.
@@ -42,19 +43,20 @@ export interface SessionLog {
   end(): void
 }
 
-/** Plain-text session log in logs/ssh or logs/console. */
+/** Plain-text session log in logs/ssh or logs/console, each line stamped with the time it arrived. */
 export function openLog(kind: store.LogKind, name: string): SessionLog {
   // Logs hold device output (configs, hashes, SNMP communities): owner-only.
   store.ensurePrivateDir(store.logsDir())
   store.ensurePrivateDir(store.logsDirFor(kind))
-  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
+  const stamp = fileStampOf(new Date())
   const safe = name.replace(/[^\w.-]+/g, '_')
   const file = path.join(store.logsDirFor(kind), `${safe}_${stamp}.log`)
   const stream = fs.createWriteStream(file, { flags: 'a', mode: 0o600 })
   const decoder = new StringDecoder('utf8')
+  const stampLines = lineStamper()
   return {
     file,
-    write: (chunk) => stream.write(toPlainText(decoder.write(chunk))),
+    write: (chunk) => stream.write(stampLines(toPlainText(decoder.write(chunk)))),
     end: () => stream.end()
   }
 }
