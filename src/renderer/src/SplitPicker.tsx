@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { displayName, hostAddress, isSerial } from '../../shared/hosts'
 import type { HostView, SerialPortInfo } from '../../shared/types'
-import { IconPlug, IconServer, IconSplit } from './icons'
+import { IconPlug, IconServer, IconSplit, IconTerminal } from './icons'
 import type { Side } from './layout'
 import { fadeClass, useScrollEdges } from './scrollEdges'
 
@@ -10,6 +10,8 @@ export type SideChoice = 'auto' | Side
 
 export type PickTarget =
   | { kind: 'same' }
+  /** A new shell on this Mac. */
+  | { kind: 'local' }
   | { kind: 'host'; host: HostView }
   | { kind: 'port'; port: SerialPortInfo }
   /** Typed "user@host[:port]". */
@@ -20,7 +22,7 @@ interface Item {
   target: PickTarget
   label: string
   sub?: string
-  icon: 'server' | 'plug' | 'same'
+  icon: 'server' | 'plug' | 'same' | 'terminal'
   live?: boolean
   /** Why it can't be picked. */
   disabled?: string
@@ -89,6 +91,8 @@ export default function SplitPicker(p: Props) {
     const match = (...fields: (string | undefined)[]) => !q || fields.some((f) => f?.toLowerCase().includes(q))
     const out: Item[] = []
     if (p.same && !q) out.push({ key: 'same', target: { kind: 'same' }, label: p.same.label, icon: 'same', disabled: p.same.disabled })
+    if (match('terminal', 'local shell', 'this mac'))
+      out.push({ key: 'local', target: { kind: 'local' }, label: 'Terminal', sub: 'Shell on this Mac', icon: 'terminal' })
     if (QUICK.test(query.trim()) && !p.hosts.some((h) => hostAddress(h) === query.trim()))
       out.push({ key: 'quick', target: { kind: 'quick', text: query.trim() }, label: `Connect to ${query.trim()}`, icon: 'server' })
     const portBusy = (path?: string) => (path && p.busyPorts.has(path) ? 'Already open in a pane' : undefined)
@@ -208,7 +212,7 @@ export default function SplitPicker(p: Props) {
         autoFocus
         className="picker-search"
         value={query}
-        placeholder="Search hosts or type user@host"
+        placeholder="Search hosts, Terminal, or type user@host"
         aria-label="Search hosts"
         spellCheck={false}
         onChange={(e) => setQuery(e.target.value)}
@@ -227,7 +231,15 @@ export default function SplitPicker(p: Props) {
             onClick={() => pick(i)}
           >
             <span className={`picker-icon ${it.live ? 'live' : ''}`}>
-              {it.icon === 'plug' ? <IconPlug size={14} /> : it.icon === 'same' ? <IconSplit size={14} /> : <IconServer size={14} />}
+              {it.icon === 'plug' ? (
+                <IconPlug size={14} />
+              ) : it.icon === 'same' ? (
+                <IconSplit size={14} />
+              ) : it.icon === 'terminal' ? (
+                <IconTerminal size={14} />
+              ) : (
+                <IconServer size={14} />
+              )}
             </span>
             <span className="picker-text">
               <span className="picker-label">{it.label}</span>

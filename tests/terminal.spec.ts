@@ -154,6 +154,98 @@ test.describe('split panes', () => {
   })
 })
 
+test.describe('broadcast input', () => {
+  /** router-1 and router-2 side by side in one tab. */
+  async function twoPanes() {
+    const s = await setup()
+    await connectTo(s.win, s.a.name, PW)
+    await expectReady(s.win)
+    await rowAction(s.win, s.b.name, 'Open in Split')
+    await enterPassword(s.win)
+    await expect(panes(s.win)).toHaveCount(2)
+    await expect(s.win.locator('.pane .dot.ready')).toHaveCount(2)
+    return s
+  }
+  const paneNamed = (win: Page, name: string) =>
+    win.locator('.pane', { has: win.locator('.pane-title', { hasText: new RegExp(`^${name}$`) }) })
+  const broadcastBtn = (win: Page) => win.getByRole('button', { name: 'Broadcast input' })
+
+  test('typing goes to every pane; a pane can be left out; ⇧⌘I turns it off', async () => {
+    const { a, b, srvA, srvB, win, app } = await setup()
+    await connectTo(win, a.name, PW)
+    await expectReady(win)
+    // Only a tab with several panes can broadcast.
+    await expect(broadcastBtn(win)).toHaveCount(0)
+    await rowAction(win, b.name, 'Open in Split')
+    await enterPassword(win)
+    await expect(win.locator('.pane .dot.ready')).toHaveCount(2)
+
+    await broadcastBtn(win).click()
+    await expect(broadcastBtn(win)).toHaveAttribute('aria-pressed', 'true')
+    await expect(win.locator('.pane.broadcast')).toHaveCount(2)
+    await expect(win.locator('.tab.active .tab-broadcast')).toBeVisible()
+    await typeLine(win, 'show clock')
+    await expect.poll(() => inputs(srvA)).toEqual(['show clock'])
+    await expect.poll(() => inputs(srvB)).toEqual(['show clock'])
+
+    // Leave router-1 out: router-2's typing no longer reaches it, and its own stays its own.
+    const muteA = paneNamed(win, a.name).getByRole('button', { name: 'Broadcast to this pane' })
+    await muteA.click()
+    await expect(muteA).toHaveAttribute('aria-pressed', 'false')
+    await expect(win.locator('.pane.broadcast')).toHaveCount(1)
+    await paneNamed(win, b.name).locator('.term-pane').click()
+    await expect(win.locator('.pane.focused .pane-title')).toHaveText(b.name)
+    await typeLine(win, 'show users')
+    await expect.poll(() => inputs(srvB)).toEqual(['show clock', 'show users'])
+    await paneNamed(win, a.name).locator('.term-pane').click()
+    await expect(win.locator('.pane.focused .pane-title')).toHaveText(a.name)
+    await typeLine(win, 'show arp')
+    await expect.poll(() => inputs(srvA)).toEqual(['show clock', 'show arp'])
+    await win.waitForTimeout(200)
+    expect(inputs(srvA)).toEqual(['show clock', 'show arp'])
+    expect(inputs(srvB)).toEqual(['show clock', 'show users'])
+
+    await menu(app, 'Broadcast Input')
+    await expect(broadcastBtn(win)).toHaveAttribute('aria-pressed', 'false')
+    await expect(win.locator('.pane.broadcast')).toHaveCount(0)
+    await expect(win.locator('.tab.active .tab-broadcast')).toHaveCount(0)
+    await expect(paneNamed(win, a.name).getByRole('button', { name: 'Broadcast to this pane' })).toHaveCount(0)
+    await typeLine(win, 'show log')
+    await expect.poll(() => inputs(srvA).at(-1)).toBe('show log')
+    await win.waitForTimeout(200)
+    expect(inputs(srvB)).toEqual(['show clock', 'show users'])
+  })
+
+  test('a multi-line paste asks once, names the pane count and goes to every pane', async () => {
+    const { srvA, srvB, win } = await twoPanes()
+    await broadcastBtn(win).click()
+    await paste(win, 'show version\nshow color\n')
+    await expect(win.locator('.modal h2')).toHaveText('Paste 2 lines into 2 panes?')
+    await win.locator('.modal').getByRole('button', { name: 'Paste', exact: true }).click()
+    await expect.poll(() => inputs(srvA)).toEqual(['show version', 'show color'])
+    await expect.poll(() => inputs(srvB)).toEqual(['show version', 'show color'])
+
+    await paste(win, 'show clock\nshow arp\n')
+    await win.locator('.modal').getByRole('button', { name: 'Paste line by line' }).click()
+    await expect.poll(() => inputs(srvA)).toEqual(['show version', 'show color', 'show clock', 'show arp'])
+    await expect.poll(() => inputs(srvB)).toEqual(['show version', 'show color', 'show clock', 'show arp'])
+  })
+
+  test("the terminal's own replies to a device stay with that device", async () => {
+    const { srvA, srvB, win } = await twoPanes()
+    await broadcastBtn(win).click()
+    // Both devices ask for the cursor position; each pane answers only its own device.
+    await typeLine(win, 'show cursor')
+    await win.waitForTimeout(300)
+    await typeLine(win, 'end')
+    const replies = (s: FakeServer) => (inputs(s).at(-1)?.match(/\x1b\[\d+;\d+R/g) ?? []).length
+    await expect.poll(() => inputs(srvA).at(-1)).toMatch(/end$/)
+    await expect.poll(() => inputs(srvB).at(-1)).toMatch(/end$/)
+    expect(replies(srvA)).toBe(1)
+    expect(replies(srvB)).toBe(1)
+  })
+})
+
 test.describe('split button and picker', () => {
   const picker = (win: Page) => win.getByRole('dialog', { name: /Split with|Open in new tab/ })
 
@@ -521,13 +613,17 @@ test('text size follows ⌘+ / ⌘− and the font dialog, and is remembered', a
   const fontOf = () => activeTerm(win).evaluate((el) => getComputedStyle(el).fontSize + ' ' + getComputedStyle(el).fontFamily)
 
   await expect.poll(fontOf).toMatch(/^13px Menlo/)
+  // Steps of 10% of the default 13px, with the percentage shown briefly.
   await menu(app, 'Bigger Text')
   await menu(app, 'Bigger Text')
-  await expect.poll(fontOf).toMatch(/^15px/)
+  await expect.poll(fontOf).toMatch(/^15\.6px/)
+  await expect(win.getByRole('status', { name: 'Text size' })).toHaveText('120%')
   await menu(app, 'Smaller Text')
-  await expect.poll(fontOf).toMatch(/^14px/)
+  await expect.poll(fontOf).toMatch(/^14\.3px/)
+  await expect(win.getByRole('status', { name: 'Text size' })).toHaveText('110%')
   await menu(app, 'Default Text Size')
   await expect.poll(fontOf).toMatch(/^13px/)
+  await expect(win.getByRole('status', { name: 'Text size' })).toHaveText('100%')
 
   await menu(app, 'Terminal Font…')
   await win.getByLabel('Font', { exact: true }).fill('Monaco')

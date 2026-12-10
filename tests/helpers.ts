@@ -101,6 +101,10 @@ function deviceShell(stream: ServerChannel, opts: FakeServerOptions, events: Ser
       case 'show color':
         stream.write('\x1b[1;32mGREEN-UP\x1b[0m \x1b[31mRED-DOWN\x1b[0m\r\n')
         break
+      case 'show cursor':
+        // Asks the terminal where its cursor is; the terminal answers by itself (ESC [ row ; col R).
+        stream.write('\x1b[6n')
+        break
       case 'show more':
         stream.write('line-one\r\n --More-- \x08\x08\x08\x08\x08\x08\x08\x08\x08\x08          \x08\x08\x08\x08\x08\x08\x08\x08\x08\x08line-two\r\n')
         break

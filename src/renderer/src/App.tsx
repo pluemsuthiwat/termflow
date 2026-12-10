@@ -18,7 +18,7 @@ import { AboutDialog } from './About'
 import { TftpDialog } from './Tftp'
 import Dashboard from './Dashboard'
 import { CloseSessionsDialog, CONSOLE_BAUDS, ConsoleDialog, FontDialog, GroupDialog, HostForm, PasswordDialog, PromptDialog, loadLastConsole } from './dialogs'
-import { IconGrid, IconPlug, IconPlus, IconSidebar, IconSplit } from './icons'
+import { IconBroadcast, IconGrid, IconPlug, IconPlus, IconSidebar, IconSplit } from './icons'
 import {
   dividers,
   evenOut,
@@ -41,7 +41,7 @@ import {
 import ScrollRow from './ScrollRow'
 import Sidebar from './Sidebar'
 import SplitPicker, { type PickTarget, type SideChoice } from './SplitPicker'
-import { clampFontSize, DEFAULT_FONT, type TermFont } from './font'
+import { clampFontSize, DEFAULT_FONT, zoomPercent, zoomStep, type TermFont } from './font'
 import TerminalView, { type PaneHandle, type Tab } from './TerminalView'
 import { isSameCable } from '../../shared/serial-ports'
 
@@ -53,6 +53,18 @@ interface View {
   focused: string
   /** Pane shown alone over the whole tab; the others stay connected underneath. */
   zoomed?: string
+  /** Typing in one pane goes to every pane of the tab (except those left out). */
+  broadcast?: boolean
+  /** Panes left out of the broadcast. */
+  muted?: string[]
+}
+
+/** Panes that get typing from `sessionId`: the tab's included panes while broadcasting, else only itself. */
+function receivers(v: View | undefined, sessionId: string): string[] {
+  if (!v?.broadcast) return [sessionId]
+  const ids = paneIds(v.layout)
+  if (ids.length < 2 || v.muted?.includes(sessionId)) return [sessionId]
+  return ids.filter((id) => !v.muted?.includes(id))
 }
 
 /** Something being dragged onto a pane. */
@@ -116,6 +128,8 @@ export default function App() {
   const [groupDialog, setGroupDialog] = useState<{ rename?: string; parent?: string } | null>(null)
   // Sessions; each one is a pane in exactly one view.
   const [tabs, setTabs] = useState<Tab[]>([])
+  const tabsRef = useRef(tabs)
+  tabsRef.current = tabs
   const [views, setViews] = useState<View[]>([])
   const viewsRef = useRef(views)
   viewsRef.current = views
@@ -129,6 +143,35 @@ export default function App() {
   }, [])
   const [font, setFontState] = useState(loadFont)
   const [fontOpen, setFontOpen] = useState(false)
+  // Text size as a percentage of the default, shown briefly after each change (⌘+ / ⌘− / font dialog).
+  const [zoomHud, setZoomHud] = useState<number | null>(null)
+  const firstFontSize = useRef(true)
+  useEffect(() => {
+    if (firstFontSize.current) {
+      firstFontSize.current = false
+      return
+    }
+    setZoomHud(zoomPercent(font.size))
+    const t = setTimeout(() => setZoomHud(null), 1200)
+    return () => clearTimeout(t)
+  }, [font.size])
+  // Colour status words (down, up, err-disabled…) in terminal output; on unless turned off.
+  const [keywords, setKeywordsState] = useState(() => {
+    try {
+      return localStorage.getItem('terminal.keywords') !== 'off'
+    } catch {
+      return true
+    }
+  })
+  const setKeywords = (on: boolean): void => {
+    setKeywordsState(on)
+    try {
+      localStorage.setItem('terminal.keywords', on ? 'on' : 'off')
+    } catch {
+      // remembering is optional
+    }
+  }
+  useEffect(() => window.shell.setKeywordsMenu(keywords), [keywords])
   // Takes an updater so quick repeated ⌘+ presses each count.
   const setFont = (change: (f: TermFont) => TermFont): void =>
     setFontState((cur) => {
@@ -400,7 +443,8 @@ export default function App() {
     const target = picker?.target
     setPicker(null)
     const placement = target ? splitPlacement(side, target) : undefined
-    if (what.kind === 'same') {
+    if (what.kind === 'local') openLocal(placement)
+    else if (what.kind === 'same') {
       const h = sameHostOf(target?.sessionId)
       if (h) connectHost(h, placement)
     } else if (what.kind === 'host') connectHost(what.host, placement)
@@ -418,6 +462,30 @@ export default function App() {
       if (v.layout.kind === 'pane') return v
       return v.zoomed ? { ...v, zoomed: undefined } : { ...v, zoomed: id, focused: id }
     })
+
+  /** Broadcast typing to every pane of a tab, or stop; typing carries on in the focused pane. */
+  const toggleBroadcast = (viewId: string): void => {
+    updateView(viewId, (v) => (paneIds(v.layout).length < 2 && !v.broadcast ? v : { ...v, broadcast: !v.broadcast, muted: undefined }))
+    const v = viewsRef.current.find((x) => x.id === viewId)
+    if (v) paneHandles.current.get(v.focused)?.focus()
+  }
+  /** Leave one pane out of its tab's broadcast, or take it back in. */
+  const toggleMuted = (viewId: string, sessionId: string): void => {
+    updateView(viewId, (v) => {
+      const muted = v.muted ?? []
+      return { ...v, muted: muted.includes(sessionId) ? muted.filter((id) => id !== sessionId) : [...muted, sessionId] }
+    })
+    const v = viewsRef.current.find((x) => x.id === viewId)
+    if (v) paneHandles.current.get(v.focused)?.focus()
+  }
+  /** Input typed in a pane: to that session, or to every pane of a broadcasting tab that is connected. */
+  const sendInput = (sessionId: string, data: string, typed: boolean): void => {
+    const v = viewsRef.current.find((x) => hasPane(x.layout, sessionId))
+    const to = typed ? receivers(v, sessionId) : [sessionId]
+    for (const id of to) {
+      if (id === sessionId || tabsRef.current.find((t) => t.sessionId === id)?.status.state === 'ready') window.shell.write(id, data)
+    }
+  }
 
   const focusPane = (viewId: string, sessionId: string): void =>
     setViews((vs) => vs.map((v) => (v.id === viewId && v.focused !== sessionId ? { ...v, focused: sessionId } : v)))
@@ -627,6 +695,7 @@ export default function App() {
         if (btn) openPicker(btn)
       } else if (action === 'zoomPane' && activeView) toggleZoom(activeView.id)
       else if (action === 'evenOut' && activeView) evenOutView(activeView.id)
+      else if (action === 'broadcast' && activeView) toggleBroadcast(activeView.id)
       else if (action === 'splitRight') splitFocused('row')
       else if (action === 'splitDown') splitFocused('col')
       else if (action === 'focusPane' && activeView && focused) {
@@ -634,10 +703,11 @@ export default function App() {
         if (to) focusPane(activeView.id, to)
       } else if ((action === 'find' || action === 'findNext' || action === 'findPrevious') && focused)
         paneHandles.current.get(focused)?.[action]()
-      else if (action === 'fontBigger') setFont((f) => ({ ...f, size: f.size + 1 }))
-      else if (action === 'fontSmaller') setFont((f) => ({ ...f, size: f.size - 1 }))
+      else if (action === 'fontBigger') setFont((f) => ({ ...f, size: zoomStep(f.size, 1) }))
+      else if (action === 'fontSmaller') setFont((f) => ({ ...f, size: zoomStep(f.size, -1) }))
       else if (action === 'fontReset') setFont((f) => ({ ...f, size: DEFAULT_FONT.size }))
       else if (action === 'fontDialog') setFontOpen(true)
+      else if (action === 'highlightKeywords') setKeywords(arg === 1)
       else if (action === 'newHost') setEditing({ ...emptyHost })
       else if (action === 'home') showGroup('')
       // Up one level while browsing groups on the dashboard.
@@ -806,6 +876,11 @@ export default function App() {
                 >
                   <span className={`dot ${t.status.state}`} />
                   <span className="tab-title">{t.title}</span>
+                  {panes > 1 && v.broadcast && (
+                    <span className="tab-broadcast" title="Broadcasting: typing goes to every pane" aria-label="Broadcasting">
+                      <IconBroadcast size={12} />
+                    </span>
+                  )}
                   {panes > 1 && (
                     <span className={`tab-count ${v.zoomed ? 'zoomed' : ''}`} title={v.zoomed ? `Zoomed: 1 of ${panes} panes shown` : `${panes} panes`}>
                       {panes}
@@ -848,10 +923,21 @@ export default function App() {
               TFTP
             </button>
           )}
+          {activeView && activeView.layout.kind === 'split' && (
+            <button
+              className={`tabbar-btn broadcast-btn ${activeView.broadcast ? 'on' : ''}`}
+              onClick={() => toggleBroadcast(activeView.id)}
+              title={activeView.broadcast ? 'Broadcasting: typing goes to every pane (⇧⌘I to stop)' : 'Broadcast: type into every pane of this tab (⇧⌘I)'}
+              aria-label="Broadcast input"
+              aria-pressed={!!activeView.broadcast}
+            >
+              <IconBroadcast size={15} />
+            </button>
+          )}
           <button
             className="tabbar-btn split-btn"
             onClick={(e) => (picker ? setPicker(null) : openPicker(e.currentTarget))}
-            title={activeView ? 'Split: open a host beside this one (⌘T)' : 'Open a host in a new tab (⌘T)'}
+            title={activeView ? 'Split: open a host or terminal beside this one (⌘T)' : 'Open a host or terminal in a new tab (⌘T)'}
             aria-label={activeView ? 'Split' : 'Open host'}
             aria-expanded={!!picker}
           >
@@ -859,6 +945,11 @@ export default function App() {
           </button>
         </div>
         <div className="terminals" ref={terminalsRef}>
+          {zoomHud !== null && activeId !== null && (
+            <div key={zoomHud} className="zoom-hud" role="status" aria-label="Text size">
+              {zoomHud}%
+            </div>
+          )}
           {activeId === null && (
             <Dashboard
               hosts={hosts}
@@ -903,6 +994,12 @@ export default function App() {
                 split={split}
                 rect={rect}
                 font={font}
+                keywords={keywords}
+                onInput={(data, typed) => sendInput(t.sessionId, data, typed)}
+                broadcast={
+                  view.broadcast && split ? { included: !view.muted?.includes(t.sessionId), panes: receivers(view, t.sessionId).length } : undefined
+                }
+                onToggleBroadcast={() => toggleMuted(view.id, t.sessionId)}
                 onFocus={() => focusPane(view.id, t.sessionId)}
                 onClose={() => closeTab(t.sessionId)}
                 onMoveToTab={() => moveToTab(t.sessionId)}
@@ -1046,7 +1143,8 @@ export default function App() {
           mode={picker.target ? 'split' : 'tab'}
           targetTitle={tabs.find((t) => t.sessionId === picker.target?.sessionId)?.title}
           same={
-            picker.target
+            // A local pane's "same device" is the Terminal row.
+            picker.target && tabs.find((t) => t.sessionId === picker.target?.sessionId)?.kind !== 'local'
               ? {
                   label: `Same device (${tabs.find((t) => t.sessionId === picker.target?.sessionId)?.title ?? ''})`,
                   disabled: sameHostOf(picker.target.sessionId) ? undefined : 'A console port can only be open once'

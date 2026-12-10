@@ -72,6 +72,63 @@ test.describe('local terminal', () => {
     await typeLine(win, 'echo right-$((2*3))')
     await expect(activeTerm(win)).toContainText('right-6')
   })
+
+  test('status words are coloured; View › Highlight Keywords turns it off and is remembered', async () => {
+    const dataDir = newDataDir()
+    ui = await launchApp(dataDir, SHELL)
+    const { win, app } = ui
+    await win.getByRole('button', { name: 'New terminal' }).click()
+    await expectReady(win)
+    // Octal escapes, so the typed command itself has no keywords in it.
+    const word = (w: string) => activeTerm(win).locator('span', { hasText: new RegExp(`^${w}$`) }).last()
+    const colorOf = (w: string) => word(w).evaluate((el) => getComputedStyle(el).color)
+    await typeLine(win, "printf 'one \\144own two \\165p\\n'")
+    await expect(word('down')).toBeVisible()
+    expect(await colorOf('down')).toBe('rgb(255, 92, 87)')
+    expect(await colorOf('up')).toBe('rgb(0, 255, 102)')
+
+    await menu(app, 'Highlight Keywords')
+    // The menu click reaches the page over IPC: wait until it has taken effect.
+    await expect.poll(() => win.evaluate(() => localStorage.getItem('terminal.keywords'))).toBe('off')
+    await win.waitForTimeout(100)
+    await typeLine(win, "printf 'three \\144own\\n'")
+    await expect(activeTerm(win)).toContainText('three down')
+    // Plain terminal text again.
+    expect(await colorOf('three down')).toBe('rgb(60, 207, 110)')
+    const checked = () =>
+      app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('highlightKeywords')!.checked)
+    expect(await checked()).toBe(false)
+
+    await app.close()
+    ui = await launchApp(dataDir, SHELL)
+    await expect.poll(() => ui!.app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('highlightKeywords')!.checked)).toBe(false)
+  })
+
+  test('the split picker opens a local shell beside a local pane, on the chosen side', async () => {
+    ui = await launchApp(newDataDir(), SHELL)
+    const { win } = ui
+    await win.getByRole('button', { name: 'New terminal' }).click()
+    await expectReady(win)
+    await win.getByRole('button', { name: 'Split', exact: true }).click()
+    const picker = win.getByRole('dialog', { name: 'Split with' })
+    // No greyed-out "Same device" for a local pane: Terminal is the first row.
+    await expect(picker.getByRole('option', { name: /Same device/ })).toHaveCount(0)
+    await expect(picker.getByRole('option').first()).toContainText('Terminal')
+    await picker.getByRole('button', { name: 'Down' }).click()
+    await win.keyboard.type('term')
+    await win.keyboard.press('Enter')
+    await expect(win.locator('.pane:not([hidden])')).toHaveCount(2)
+    await expect(win.locator('.tab-count')).toHaveText('2')
+    const [top, bottom] = await Promise.all(
+      ['Terminal', 'Terminal (2)'].map((t) =>
+        win.locator('.pane', { has: win.locator('.pane-title', { hasText: new RegExp(`^${t.replace(/[()]/g, '\\$&')}$`) }) }).boundingBox()
+      )
+    )
+    expect(top!.y).toBeLessThan(bottom!.y)
+    await expectReady(win)
+    await typeLine(win, 'echo below-$((3*3))')
+    await expect(activeTerm(win)).toContainText('below-9')
+  })
 })
 
 test.describe('closing local shells', () => {

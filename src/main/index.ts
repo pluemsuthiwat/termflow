@@ -239,6 +239,11 @@ on('ssh:close', (id: string) => {
 })
 handle('serial:list', () => serial.listPorts())
 on('serial:break', (id: string) => void serial.sendBreak(id))
+// The renderer keeps the setting; the menu tick follows it.
+on('menu:keywords', (enabled: boolean) => {
+  const item = Menu.getApplicationMenu()?.getMenuItemById('highlightKeywords')
+  if (item) item.checked = !!enabled
+})
 on('ssh:answer', (requestId: string, answer: PromptAnswer) => ssh.answerPrompt(requestId, answer))
 
 // TFTP: the folder is only ever picked here, in a dialog of the main process.
@@ -301,6 +306,7 @@ function buildMenu(): void {
         { label: 'Select Pane Below', accelerator: 'CmdOrCtrl+Alt+Down', click: toRenderer('focusPane', 'down') },
         { label: 'Zoom Pane', accelerator: 'CmdOrCtrl+Shift+Enter', click: toRenderer('zoomPane') },
         { label: 'Even Out Panes', click: toRenderer('evenOut') },
+        { label: 'Broadcast Input', accelerator: 'CmdOrCtrl+Shift+I', click: toRenderer('broadcast') },
         { type: 'separator' },
         ...Array.from({ length: 9 }, (_, i) => ({
           label: `Tab ${i + 1}`,
@@ -335,6 +341,14 @@ function buildMenu(): void {
         { label: 'Smaller Text', accelerator: 'CmdOrCtrl+-', click: toRenderer('fontSmaller') },
         { label: 'Default Text Size', click: toRenderer('fontReset') },
         { label: 'Terminal Font…', click: toRenderer('fontDialog') },
+        {
+          id: 'highlightKeywords',
+          label: 'Highlight Keywords',
+          type: 'checkbox',
+          checked: true,
+          // Colour down/up/err-disabled and the like in terminal output.
+          click: (item) => toRenderer('highlightKeywords', item.checked ? 1 : 0)()
+        },
         { type: 'separator' },
         { role: 'reload' },
         { role: 'forceReload' },

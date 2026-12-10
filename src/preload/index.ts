@@ -31,6 +31,7 @@ const api: ShellApi = {
   listSerialPorts: () => ipcRenderer.invoke('serial:list'),
   onSerialPorts: (cb) => listen('serial:ports', cb),
   sendBreak: (id) => ipcRenderer.send('serial:break', id),
+  setKeywordsMenu: (enabled) => ipcRenderer.send('menu:keywords', enabled),
   copyText: (text) => ipcRenderer.invoke('app:copyText', text),
   tftpState: () => ipcRenderer.invoke('tftp:state'),
   tftpStart: () => ipcRenderer.invoke('tftp:start'),

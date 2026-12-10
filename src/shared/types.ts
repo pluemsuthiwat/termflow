@@ -196,6 +196,8 @@ export type MenuAction =
   | 'checkUpdate'
   | 'splitRight'
   | 'splitDown'
+  | 'highlightKeywords'
+  | 'broadcast'
   | 'splitWith'
   | 'zoomPane'
   | 'evenOut'
@@ -244,6 +246,8 @@ export interface ShellApi {
   /** Fires when ports appear or disappear; `added` excludes ports present at startup. */
   onSerialPorts(cb: (ports: SerialPortInfo[], added: SerialPortInfo[]) => void): () => void
   sendBreak(sessionId: string): void
+  /** Tick (or untick) View › Highlight Keywords to match the saved setting. */
+  setKeywordsMenu(enabled: boolean): void
 
   /** Put text on the clipboard (the page itself has no clipboard access). */
   copyText(text: string): Promise<void>

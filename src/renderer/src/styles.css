@@ -3188,3 +3188,66 @@ button.rec:hover {
   border: 1px dashed var(--border);
   border-radius: 8px;
 }
+
+/* ---- broadcast input: one pane's typing goes to every pane of the tab ---- */
+
+/* Amber, so it is never mistaken for focus (blue): every pane that gets the typing is framed. */
+.pane.broadcast::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  border: 1px solid var(--warn);
+}
+
+.pane.broadcast.focused .pane-header {
+  box-shadow: inset 0 2px 0 var(--warn);
+}
+
+.pane-btn.broadcast-pane-btn.on,
+.tabbar-btn.broadcast-btn.on,
+.tab-broadcast {
+  color: var(--warn);
+}
+
+.tabbar-btn.broadcast-btn.on {
+  background: rgba(224, 175, 104, 0.16);
+}
+
+.tab-broadcast {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+/* ---- text size: percentage of the default, shown briefly after ⌘+ / ⌘− ---- */
+
+.zoom-hud {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 20;
+  pointer-events: none;
+  padding: 10px 20px;
+  border-radius: 10px;
+  background: rgba(20, 22, 26, 0.88);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  animation: zoom-hud 1.2s ease forwards;
+}
+
+@keyframes zoom-hud {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}

@@ -61,7 +61,7 @@ export function FontDialog({
         </label>
         <label>
           Size
-          <input type="number" min={FONT_MIN} max={FONT_MAX} value={size} onChange={(e) => setSize(e.target.value)} />
+          <input type="number" min={FONT_MIN} max={FONT_MAX} step="any" value={size} onChange={(e) => setSize(e.target.value)} />
         </label>
         <p className="font-preview" style={{ fontFamily: fontStack(family), fontSize: `${clampFontSize(Number(size) || DEFAULT_FONT.size)}px` }}>
           Router# show ip interface brief

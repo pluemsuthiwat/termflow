@@ -169,6 +169,14 @@ export const IconSplit = (p: P) => (
   </Svg>
 )
 
+/** A source with waves going out: typing goes to every pane. */
+export const IconBroadcast = (p: P) => (
+  <Svg {...p}>
+    <circle cx="8" cy="8" r="1.5" />
+    <path d="M5.2 5.2a4 4 0 0 0 0 5.6M10.8 5.2a4 4 0 0 1 0 5.6M3.1 3.1a7 7 0 0 0 0 9.8M12.9 3.1a7 7 0 0 1 0 9.8" />
+  </Svg>
+)
+
 export const IconSplitDown = (p: P) => (
   <Svg {...p}>
     <rect x="1.5" y="2.5" width="13" height="11" rx="2" />

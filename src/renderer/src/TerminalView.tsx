@@ -7,15 +7,16 @@ import { isSameCable } from '../../shared/serial-ports'
 import type { SerialSettings, SessionStatus } from '../../shared/types'
 import { Modal } from './dialogs'
 import { fadeClass, useScrollEdges } from './scrollEdges'
-import { IconMaximize, IconSplit } from './icons'
-import { IpHighlighter } from './ipHighlight'
+import { IconBroadcast, IconMaximize, IconSplit } from './icons'
+import { Highlighter, type HighlightColors } from './highlight'
 import { fontStack, type TermFont } from './font'
 import type { Rect } from './layout'
 
 /** Terminal palette: one soft green for text, magenta for IPv4 addresses, on deep navy. */
 const BACKGROUND = '#141728'
 const TEXT_COLOR = '#3ccf6e'
-const IP_COLOR = '#e2479f'
+/** Addresses; with keywords on, red = down/errors, bold neon green = up, yellow = off on purpose or a warning. */
+const HIGHLIGHT: HighlightColors = { ip: '#e2479f', bad: '#ff5c57', good: '#00ff66', warn: '#f3c94a' }
 
 /** Pause between lines for "Paste line by line", so slow consoles and device buffers keep up. */
 const LINE_DELAY_MS = 150
@@ -44,6 +45,8 @@ export interface PaneHandle {
   find(): void
   findNext(): void
   findPrevious(): void
+  /** Give the terminal keyboard focus again (after a button took it). */
+  focus(): void
 }
 
 interface Props {
@@ -58,6 +61,13 @@ interface Props {
   zoomed: boolean
   rect: Rect
   font: TermFont
+  /** Colour status words such as down, up and err-disabled. */
+  keywords: boolean
+  /** Send input; `typed` = the user's own keys or paste (not the terminal's automatic replies). */
+  onInput: (data: string, typed: boolean) => void
+  /** Broadcast in its tab: undefined = off; else whether this pane takes part and how many panes get its typing. */
+  broadcast?: { included: boolean; panes: number }
+  onToggleBroadcast: () => void
   onFocus: () => void
   onClose: () => void
   onMoveToTab: () => void
@@ -86,9 +96,15 @@ function pasteLines(text: string): string[] {
   return text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n')
 }
 
-export default function TerminalView({ tab, visible, focused, split, zoomed, rect, font, onFocus, onClose, onMoveToTab, onSplit, onZoom, onDragStart, register, cable }: Props) {
+export default function TerminalView({ tab, visible, focused, split, zoomed, rect, font, keywords, onInput, broadcast, onToggleBroadcast, onFocus, onClose, onMoveToTab, onSplit, onZoom, onDragStart, register, cable }: Props) {
   const el = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
+  const highlighterRef = useRef<Highlighter | null>(null)
+  // Latest callback for the handlers set up once on mount.
+  const onInputRef = useRef(onInput)
+  onInputRef.current = onInput
+  /** Set just before onData fires for the user's own keys or paste (not the terminal's automatic replies). */
+  const typing = useRef(false)
   const fitRef = useRef<FitAddon | null>(null)
   const searchRef = useRef<SearchAddon | null>(null)
   const statusRef = useRef<SessionStatus>(tab.status)
@@ -132,7 +148,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
   }
 
   // Menu commands read the latest query through this ref.
-  const handle = useRef<PaneHandle>(null!)
+  const handle = useRef<Omit<PaneHandle, 'focus'>>(null!)
   handle.current = {
     find: openFind,
     findNext: () => (findOpen ? findNext() : openFind()),
@@ -180,9 +196,11 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
     register(sessionId, {
       find: () => handle.current.find(),
       findNext: () => handle.current.findNext(),
-      findPrevious: () => handle.current.findPrevious()
+      findPrevious: () => handle.current.findPrevious(),
+      focus: () => term.focus()
     })
-    const ips = new IpHighlighter(IP_COLOR, (data) => term.write(data))
+    const ips = new Highlighter(HIGHLIGHT, (data) => term.write(data), keywords)
+    highlighterRef.current = ips
     const offData = window.shell.onData((id, data) => {
       if (id === sessionId) ips.push(data)
     })
@@ -218,7 +236,10 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
         if (data === '\r') connect(secretRef.current)
         return
       }
-      window.shell.write(sessionId, data)
+      const typed = typing.current
+      typing.current = false
+      // Mouse reports (clicks in vim, htop…) belong to this pane only.
+      onInputRef.current(data, typed && !/^\x1b\[(?:M|<)/.test(data))
     })
     const resizeSub = term.onResize(({ rows, cols }) => window.shell.resize(sessionId, rows, cols))
 
@@ -231,6 +252,9 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       setPending(text)
     }
     el.current!.addEventListener('paste', onPaste, true)
+    // xterm flags its own user input right before onData; it has no public API for it.
+    const core = (term as unknown as { _core?: { coreService?: { onUserInput?: (cb: () => void) => { dispose(): void } } } })._core
+    const userInputSub = core?.coreService?.onUserInput?.(() => (typing.current = true))
 
     const ro = new ResizeObserver(() => {
       if (el.current && el.current.offsetParent !== null) fit.fit()
@@ -245,6 +269,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       register(sessionId, null)
       ro.disconnect()
       node.removeEventListener('paste', onPaste, true)
+      userInputSub?.dispose()
       offData()
       offPorts()
       clearTimeout(replug)
@@ -295,6 +320,9 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
     if (visible) fitRef.current?.fit()
   }, [font.family, font.size])
 
+  // New output only; what is on screen keeps its colours.
+  useEffect(() => highlighterRef.current?.setKeywords(keywords), [keywords])
+
   // Re-run the search as the text or options change.
   useEffect(() => {
     if (!findOpen) return
@@ -314,6 +342,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
     setPending(null)
     termRef.current?.focus()
     if (text === null) return
+    // term.paste goes through xterm's user input, so it is broadcast like typing.
     if (!lineByLine) return termRef.current?.paste(text)
     const lines = text.replace(/\r\n?/g, '\n').split('\n')
     const total = lines[lines.length - 1] ? lines.length : lines.length - 1
@@ -323,7 +352,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       for (let i = 0; i < total; i++) {
         if (!alive.current || stopFeed.current || statusRef.current.state !== 'ready') break
         const last = i === lines.length - 1
-        window.shell.write(tab.sessionId, last ? lines[i] : lines[i] + '\r')
+        onInputRef.current(last ? lines[i] : lines[i] + '\r', true)
         setFeeding({ sent: i + 1, total })
         if (i < total - 1) await new Promise((r) => setTimeout(r, LINE_DELAY_MS))
       }
@@ -338,7 +367,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
 
   return (
     <div
-      className={`pane ${focused ? 'focused' : ''} ${split ? 'split' : ''} ${zoomed ? 'zoomed' : ''}`}
+      className={`pane ${focused ? 'focused' : ''} ${split ? 'split' : ''} ${zoomed ? 'zoomed' : ''} ${broadcast?.included ? 'broadcast' : ''}`}
       data-session={tab.sessionId}
       hidden={!visible}
       style={{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.w * 100}%`, height: `${rect.h * 100}%` }}
@@ -352,6 +381,17 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
           {s.state === 'ready' && s.logFile && (
             <button className="rec" title={`Logging to ${s.logFile} — click to show in Finder`} onClick={() => s.logFile && window.shell.revealLog(s.logFile)}>
               REC
+            </button>
+          )}
+          {broadcast && (
+            <button
+              className={`pane-btn broadcast-pane-btn ${broadcast.included ? 'on' : ''}`}
+              title={broadcast.included ? 'Gets typing from the other panes: click to leave it out' : 'Left out of broadcast: click to include it'}
+              aria-label="Broadcast to this pane"
+              aria-pressed={broadcast.included}
+              onClick={onToggleBroadcast}
+            >
+              <IconBroadcast size={13} />
             </button>
           )}
           <button className="pane-btn" title="Split this pane…" aria-label="Split pane" onClick={(e) => onSplit(e.currentTarget)}>
@@ -429,7 +469,15 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
         </div>
       )}
       {pending !== null && (
-        <Modal title={`Paste ${pendingLines.length} lines into ${tab.title}?`} onClose={cancelPaste} wide>
+        <Modal
+          title={
+            broadcast?.included && broadcast.panes > 1
+              ? `Paste ${pendingLines.length} lines into ${broadcast.panes} panes?`
+              : `Paste ${pendingLines.length} lines into ${tab.title}?`
+          }
+          onClose={cancelPaste}
+          wide
+        >
           <PasteConfirm lines={pendingLines} onCancel={cancelPaste} onPaste={paste} />
         </Modal>
       )}
