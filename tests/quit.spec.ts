@@ -99,6 +99,9 @@ test.describe('quitting with sessions open', () => {
     await expectReady(win)
     await answer(app, 1)
     await typeLine(win, 'sleep 600')
+    // Quit only once the shell has actually started it.
+    const id = (await win.locator('.pane[data-session]').getAttribute('data-session'))!
+    await expect.poll(() => win.evaluate((s) => window.shell.busyTerminals([s]), id)).toEqual([id])
     await app.evaluate(({ app }) => app.quit())
     await expect.poll(async () => (await asked(app)).length).toBe(1)
     expect((await asked(app))[0].message).toBe('Quit Termflow? 1 session is still open.')
