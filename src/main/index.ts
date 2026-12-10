@@ -248,6 +248,18 @@ on('ssh:answer', (requestId: string, answer: PromptAnswer) => ssh.answerPrompt(r
 
 // TFTP: the folder is only ever picked here, in a dialog of the main process.
 handle('app:copyText', (text: string) => clipboard.writeText(String(text).slice(0, 4096)))
+handle('snippets:list', () => store.listSnippets())
+handle('snippets:save', (s: { id?: string; name: string; text: string }) => store.saveSnippet(s))
+handle('snippets:delete', (id: string) => store.deleteSnippet(id))
+handle('app:saveText', async (defaultName: string, text: string) => {
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  const name = String(defaultName).replace(/[/\\:]+/g, '_').slice(0, 120) || 'terminal.txt'
+  const opts = { title: 'Save terminal output', defaultPath: path.join(app.getPath('documents'), name), filters: [{ name: 'Text', extensions: ['txt'] }] }
+  const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+  if (res.canceled || !res.filePath) return null
+  fs.writeFileSync(res.filePath, String(text), { mode: 0o600 })
+  return res.filePath
+})
 handle('tftp:state', () => tftp.state())
 handle('tftp:start', () => tftp.start())
 handle('tftp:stop', () => tftp.stop())
@@ -308,6 +320,9 @@ function buildMenu(): void {
         { label: 'Even Out Panes', click: toRenderer('evenOut') },
         { label: 'Broadcast Input', accelerator: 'CmdOrCtrl+Shift+I', click: toRenderer('broadcast') },
         { type: 'separator' },
+        { label: 'Snippets…', accelerator: 'CmdOrCtrl+J', click: toRenderer('snippets') },
+        { label: 'Save Output…', accelerator: 'CmdOrCtrl+S', click: toRenderer('saveOutput') },
+        { type: 'separator' },
         ...Array.from({ length: 9 }, (_, i) => ({
           label: `Tab ${i + 1}`,
           accelerator: `CmdOrCtrl+${i + 1}`,
@@ -339,6 +354,9 @@ function buildMenu(): void {
         // ⌘= without Shift on US keyboards.
         { label: 'Bigger Text ', accelerator: 'CmdOrCtrl+=', click: toRenderer('fontBigger'), visible: false },
         { label: 'Smaller Text', accelerator: 'CmdOrCtrl+-', click: toRenderer('fontSmaller') },
+        { label: 'Bigger Text in All Panes', accelerator: 'CmdOrCtrl+Alt+Plus', click: toRenderer('fontBiggerAll') },
+        { label: 'Bigger Text in All Panes ', accelerator: 'CmdOrCtrl+Alt+=', click: toRenderer('fontBiggerAll'), visible: false },
+        { label: 'Smaller Text in All Panes', accelerator: 'CmdOrCtrl+Alt+-', click: toRenderer('fontSmallerAll') },
         { label: 'Default Text Size', click: toRenderer('fontReset') },
         { label: 'Terminal Font…', click: toRenderer('fontDialog') },
         {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { hasLabel, isSerial, lineSettings, portName, shortName } from '../../shared/hosts'
+import { displayName, hasLabel, isSerial, lineSettings, portName, shortName } from '../../shared/hosts'
 import {
   AUTH_FAILED,
   DEFAULT_SERIAL,
@@ -18,7 +18,8 @@ import { AboutDialog } from './About'
 import { TftpDialog } from './Tftp'
 import Dashboard from './Dashboard'
 import { CloseSessionsDialog, CONSOLE_BAUDS, ConsoleDialog, FontDialog, GroupDialog, HostForm, PasswordDialog, PromptDialog, loadLastConsole } from './dialogs'
-import { IconBroadcast, IconGrid, IconPlug, IconPlus, IconSidebar, IconSplit } from './icons'
+import { IconBroadcast, IconCopy, IconGrid, IconList, IconPlug, IconPlus, IconServer, IconSidebar, IconSplit, IconTerminal } from './icons'
+import ContextMenu, { type MenuItem, type MenuState } from './ContextMenu'
 import {
   dividers,
   evenOut,
@@ -41,6 +42,7 @@ import {
 import ScrollRow from './ScrollRow'
 import Sidebar from './Sidebar'
 import SplitPicker, { type PickTarget, type SideChoice } from './SplitPicker'
+import SnippetPicker from './SnippetPicker'
 import { clampFontSize, DEFAULT_FONT, zoomPercent, zoomStep, type TermFont } from './font'
 import TerminalView, { type PaneHandle, type Tab } from './TerminalView'
 import { isSameCable } from '../../shared/serial-ports'
@@ -143,18 +145,14 @@ export default function App() {
   }, [])
   const [font, setFontState] = useState(loadFont)
   const [fontOpen, setFontOpen] = useState(false)
-  // Text size as a percentage of the default, shown briefly after each change (⌘+ / ⌘− / font dialog).
-  const [zoomHud, setZoomHud] = useState<number | null>(null)
-  const firstFontSize = useRef(true)
-  useEffect(() => {
-    if (firstFontSize.current) {
-      firstFontSize.current = false
-      return
-    }
-    setZoomHud(zoomPercent(font.size))
-    const t = setTimeout(() => setZoomHud(null), 1200)
-    return () => clearTimeout(t)
-  }, [font.size])
+  // Text size as a percentage of the default, shown briefly after each change.
+  const [zoomHud, setZoomHud] = useState<{ pct: number; all: boolean; n: number } | null>(null)
+  const zoomTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const showZoom = (size: number, all: boolean): void => {
+    clearTimeout(zoomTimer.current)
+    setZoomHud((h) => ({ pct: zoomPercent(size), all, n: (h?.n ?? 0) + 1 }))
+    zoomTimer.current = setTimeout(() => setZoomHud(null), 1200)
+  }
   // Colour status words (down, up, err-disabled…) in terminal output; on unless turned off.
   const [keywords, setKeywordsState] = useState(() => {
     try {
@@ -313,7 +311,8 @@ export default function App() {
     sessionId: string = crypto.randomUUID(),
     placement?: Placement
   ): void => {
-    const same = tabs.filter((t) => t.hostId === tab.hostId).length
+    // "(2)", "(3)"… only among tabs with the same name ("Terminal", not "ping 10.1.1.1").
+    const same = tabs.filter((t) => t.hostId === tab.hostId && t.title.replace(/ \(\d+\)$/, '') === tab.title).length
     const title = tab.title + (same ? ` (${same + 1})` : '')
     setTabs((ts) => [...ts, { ...tab, sessionId, title, status: { state: 'connecting' } }])
     // The pane it was meant to sit next to may have closed while logging in: open a tab instead.
@@ -487,6 +486,96 @@ export default function App() {
     }
   }
 
+  // ---- snippets and saving output: both act on the focused pane of the shown tab ----
+
+  const [snippetAnchor, setSnippetAnchor] = useState<DOMRect | null>(null)
+  const closeSnippets = useCallback(() => setSnippetAnchor(null), [])
+  const openSnippets = (): void => {
+    const btn = document.querySelector<HTMLElement>('.snippets-btn')
+    if (btn && activeView) setSnippetAnchor(btn.getBoundingClientRect())
+  }
+  /** Where a snippet sent now would go, for the picker's heading. */
+  const snippetTarget = (): string => {
+    if (!activeView) return ''
+    const to = receivers(activeView, activeView.focused).filter((id) => id === activeView.focused || tabs.find((t) => t.sessionId === id)?.status.state === 'ready')
+    const title = tabs.find((t) => t.sessionId === activeView.focused)?.title ?? ''
+    return to.length > 1 ? `${to.length} panes (broadcast)` : title
+  }
+  /** Typed into the focused pane line by line (and so to every pane while broadcasting). */
+  const sendSnippet = async (text: string): Promise<void> => {
+    const view = activeView
+    setSnippetAnchor(null)
+    if (!view) return
+    const id = view.focused
+    paneHandles.current.get(id)?.focus()
+    const lines = text.split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      if (tabsRef.current.find((t) => t.sessionId === id)?.status.state !== 'ready') return
+      sendInput(id, lines[i] + '\r', true)
+      if (i < lines.length - 1) await new Promise((r) => setTimeout(r, 150))
+    }
+  }
+  /** The focused pane's selection, or all of its scrollback, to a text file. */
+  const saveOutput = async (): Promise<void> => {
+    const id = activeView?.focused
+    const out = id && paneHandles.current.get(id)?.output()
+    if (!id || !out) return
+    const title = tabs.find((t) => t.sessionId === id)?.title ?? 'terminal'
+    const d = new Date()
+    const p2 = (n: number) => String(n).padStart(2, '0')
+    const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}-${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`
+    await window.shell.saveText(`${title}${out.selection ? '_selection' : ''}_${stamp}.txt`, out.text)
+    paneHandles.current.get(id)?.focus()
+  }
+
+  // ---- text size: ⌘+ / ⌘− for the focused pane, ⌥⌘+ / ⌥⌘− (and the font dialog) for all ----
+
+  // Sizes as of the last key press, ahead of React state, so quick repeated ⌘+ presses each count.
+  const baseSize = useRef(font.size)
+  const paneSizes = useRef(new Map<string, number>())
+  const clearPaneSizes = (): void => {
+    paneSizes.current.clear()
+    setTabs((ts) => ts.map((x) => (x.fontSize === undefined ? x : { ...x, fontSize: undefined })))
+  }
+  /** The focused pane alone, one 10% step; not remembered after quitting. */
+  const zoomPane = (dir: 1 | -1): void => {
+    const id = activeView?.focused
+    if (!id || !tabs.some((x) => x.sessionId === id)) return
+    const size = zoomStep(paneSizes.current.get(id) ?? baseSize.current, dir)
+    paneSizes.current.set(id, size)
+    setTabs((ts) => ts.map((x) => (x.sessionId === id ? { ...x, fontSize: size } : x)))
+    showZoom(size, false)
+  }
+  /** Every pane (dir 0 = back to 100%), remembered for new panes and the next launch. */
+  const zoomAll = (dir: 1 | -1 | 0): void => {
+    const size = dir === 0 ? DEFAULT_FONT.size : zoomStep(baseSize.current, dir)
+    baseSize.current = size
+    setFont((f) => ({ ...f, size }))
+    clearPaneSizes()
+    if (activeId !== null) showZoom(size, true)
+  }
+
+  // ---- right-click on an address in a terminal ----
+
+  const [ipMenu, setIpMenu] = useState<MenuState | null>(null)
+  const openIpMenu = (viewId: string, sessionId: string, ip: string, x: number, y: number): void => {
+    const beside = { viewId, sessionId }
+    // A saved SSH host at that address connects with its own settings; otherwise start a new host.
+    const saved = hosts.find((h) => !isSerial(h) && h.host === ip)
+    const items: MenuItem[] = [
+      { label: `Copy ${ip}`, icon: <IconCopy size={14} />, onSelect: () => void window.shell.copyText(ip) },
+      'separator',
+      { label: `Ping ${ip} in a split`, icon: <IconTerminal size={14} />, onSelect: () => openLocal(splitPlacement('auto', beside), `ping ${ip}`) },
+      ...(saved
+        ? ([
+            { label: `SSH to ${displayName(saved)} in a split`, icon: <IconServer size={14} />, onSelect: () => connectHost(saved, splitPlacement('auto', beside)) },
+            { label: `SSH to ${displayName(saved)} in a new tab`, icon: <IconServer size={14} />, onSelect: () => connectHost(saved) }
+          ] as MenuItem[])
+        : ([{ label: `New host for ${ip}…`, icon: <IconServer size={14} />, onSelect: () => setEditing({ ...emptyHost, host: ip }) }] as MenuItem[]))
+    ]
+    setIpMenu({ x, y, items })
+  }
+
   const focusPane = (viewId: string, sessionId: string): void =>
     setViews((vs) => vs.map((v) => (v.id === viewId && v.focused !== sessionId ? { ...v, focused: sessionId } : v)))
 
@@ -496,8 +585,9 @@ export default function App() {
     addTab({ hostId: `port:${port.path}`, title: port.name, kind: 'serial', serial, log, detail: `${port.name} · ${lineSettings(serial)}` }, undefined, placement)
   }
 
-  /** The user's own shell on this Mac, in a new tab or beside a pane. */
-  const openLocal = (placement?: Placement): void => addTab({ hostId: LOCAL_HOST_ID, title: 'Terminal', kind: 'local' }, undefined, placement)
+  /** The user's own shell on this Mac, in a new tab or beside a pane; `command` is typed once it starts. */
+  const openLocal = (placement?: Placement, command?: string): void =>
+    addTab({ hostId: LOCAL_HOST_ID, title: command ? command : 'Terminal', kind: 'local', startCommand: command }, undefined, placement)
 
   const savePortAsHost = (port: SerialPortInfo): void =>
     setEditing({
@@ -696,6 +786,8 @@ export default function App() {
       } else if (action === 'zoomPane' && activeView) toggleZoom(activeView.id)
       else if (action === 'evenOut' && activeView) evenOutView(activeView.id)
       else if (action === 'broadcast' && activeView) toggleBroadcast(activeView.id)
+      else if (action === 'snippets') openSnippets()
+      else if (action === 'saveOutput') void saveOutput()
       else if (action === 'splitRight') splitFocused('row')
       else if (action === 'splitDown') splitFocused('col')
       else if (action === 'focusPane' && activeView && focused) {
@@ -703,9 +795,9 @@ export default function App() {
         if (to) focusPane(activeView.id, to)
       } else if ((action === 'find' || action === 'findNext' || action === 'findPrevious') && focused)
         paneHandles.current.get(focused)?.[action]()
-      else if (action === 'fontBigger') setFont((f) => ({ ...f, size: zoomStep(f.size, 1) }))
-      else if (action === 'fontSmaller') setFont((f) => ({ ...f, size: zoomStep(f.size, -1) }))
-      else if (action === 'fontReset') setFont((f) => ({ ...f, size: DEFAULT_FONT.size }))
+      else if (action === 'fontBigger' || action === 'fontSmaller') zoomPane(action === 'fontBigger' ? 1 : -1)
+      else if (action === 'fontBiggerAll' || action === 'fontSmallerAll') zoomAll(action === 'fontBiggerAll' ? 1 : -1)
+      else if (action === 'fontReset') zoomAll(0)
       else if (action === 'fontDialog') setFontOpen(true)
       else if (action === 'highlightKeywords') setKeywords(arg === 1)
       else if (action === 'newHost') setEditing({ ...emptyHost })
@@ -923,6 +1015,17 @@ export default function App() {
               TFTP
             </button>
           )}
+          {activeView && (
+            <button
+              className="tabbar-btn snippets-btn"
+              onClick={(e) => (snippetAnchor ? setSnippetAnchor(null) : setSnippetAnchor(e.currentTarget.getBoundingClientRect()))}
+              title="Snippets: send a saved command (⌘J)"
+              aria-label="Snippets"
+              aria-expanded={!!snippetAnchor}
+            >
+              <IconList size={15} />
+            </button>
+          )}
           {activeView && activeView.layout.kind === 'split' && (
             <button
               className={`tabbar-btn broadcast-btn ${activeView.broadcast ? 'on' : ''}`}
@@ -946,8 +1049,9 @@ export default function App() {
         </div>
         <div className="terminals" ref={terminalsRef}>
           {zoomHud !== null && activeId !== null && (
-            <div key={zoomHud} className="zoom-hud" role="status" aria-label="Text size">
-              {zoomHud}%
+            <div key={zoomHud.n} className="zoom-hud" role="status" aria-label="Text size">
+              {zoomHud.all && <span className="zoom-hud-scope">All panes</span>}
+              {zoomHud.pct}%
             </div>
           )}
           {activeId === null && (
@@ -993,13 +1097,14 @@ export default function App() {
                 focused={view.focused === t.sessionId}
                 split={split}
                 rect={rect}
-                font={font}
+                font={t.fontSize === undefined ? font : { ...font, size: t.fontSize }}
                 keywords={keywords}
                 onInput={(data, typed) => sendInput(t.sessionId, data, typed)}
                 broadcast={
                   view.broadcast && split ? { included: !view.muted?.includes(t.sessionId), panes: receivers(view, t.sessionId).length } : undefined
                 }
                 onToggleBroadcast={() => toggleMuted(view.id, t.sessionId)}
+                onIpMenu={(ip, x, y) => openIpMenu(view.id, t.sessionId, ip, x, y)}
                 onFocus={() => focusPane(view.id, t.sessionId)}
                 onClose={() => closeTab(t.sessionId)}
                 onMoveToTab={() => moveToTab(t.sessionId)}
@@ -1137,6 +1242,10 @@ export default function App() {
           </div>
         </>
       )}
+      {ipMenu && <ContextMenu menu={ipMenu} onClose={() => setIpMenu(null)} />}
+      {snippetAnchor && activeView && (
+        <SnippetPicker anchor={snippetAnchor} target={snippetTarget()} onSend={(s) => void sendSnippet(s.text)} onClose={closeSnippets} />
+      )}
       {picker && (
         <SplitPicker
           anchor={picker.anchor}
@@ -1168,7 +1277,20 @@ export default function App() {
           onClose={closePicker}
         />
       )}
-      {fontOpen && <FontDialog initial={font} onCancel={() => setFontOpen(false)} onSave={(f) => (setFont(() => f), setFontOpen(false))} />}
+      {fontOpen && (
+        <FontDialog
+          initial={font}
+          onCancel={() => setFontOpen(false)}
+          onSave={(f) => {
+            // The dialog sets every pane: panes zoomed on their own follow it again.
+            setFont(() => f)
+            baseSize.current = clampFontSize(f.size)
+            clearPaneSizes()
+            showZoom(clampFontSize(f.size), true)
+            setFontOpen(false)
+          }}
+        />
+      )}
       {tftpOpen && tftp && <TftpDialog state={tftp} onChange={setTftp} onClose={() => setTftpOpen(false)} />}
       {aboutOpen && (
         <AboutDialog

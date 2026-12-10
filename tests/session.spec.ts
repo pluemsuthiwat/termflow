@@ -216,6 +216,19 @@ test.describe('terminal session', () => {
     await expect(activeTerm(win)).toContainText('Stopped reconnecting')
   })
 
+  test('commands after login are typed once the prompt is up, and again after a reconnect', async () => {
+    const { h, win, server } = await setup({}, { loginCommands: 'show version\nshow color' })
+    await connectTo(win, h.name, 'cisco123')
+    await expectReady(win)
+    const inputs = () => server.events.flatMap((e) => (e.type === 'input' ? [e.line] : []))
+    await expect.poll(inputs).toEqual(['show version', 'show color'])
+    await expect(activeTerm(win)).toContainText('RED-DOWN')
+
+    server.kickAll()
+    await expect(activeTerm(win)).toContainText('Reconnected.', { timeout: 15_000 })
+    await expect.poll(inputs).toEqual(['show version', 'show color', 'show version', 'show color'])
+  })
+
   test('leaving with exit does not reconnect', async () => {
     const { h, win } = await setup()
     await connectTo(win, h.name, 'cisco123')

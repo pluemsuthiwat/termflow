@@ -12,7 +12,7 @@ import {
   validateSegment,
   withAncestors
 } from '../shared/groups'
-import type { Host, HostInput, HostView } from '../shared/types'
+import type { Host, HostInput, HostView, Snippet } from '../shared/types'
 
 // Everything lives in ~/Library/Application Support/Termflow/
 //   hosts.json        host list (no secrets)
@@ -69,6 +69,14 @@ export function listHostViews(): HostView[] {
   return getHosts().map((h) => ({ ...h, hasSecret: h.id in secrets }))
 }
 
+/** Commands to send after login, one per line, blank lines left out. */
+export function loginLines(text: string | undefined): string[] {
+  return (text ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim())
+}
+
 export function saveHost(input: HostInput): HostView {
   // hasSecret may ride along from a HostView being edited; it is derived, never stored.
   const { secret, hasSecret: _derived, ...rest } = input as HostInput & { hasSecret?: boolean }
@@ -77,6 +85,8 @@ export function saveHost(input: HostInput): HostView {
     id: input.id ?? randomUUID(),
     port: Number(rest.port) || 22,
     kind: rest.kind ?? 'ssh',
+    // Blank lines and trailing spaces dropped; nothing left = none.
+    loginCommands: loginLines(rest.loginCommands).join('\n') || undefined,
     // Typing "Default" means the built-in group, stored as ''.
     group: /^default$/i.test(normalizePath(rest.group ?? '')) ? '' : normalizePath(rest.group ?? '')
   }
@@ -87,6 +97,28 @@ export function saveHost(input: HostInput): HostView {
   writeJsonAtomic('hosts.json', hosts)
   if (secret !== undefined) setSecret(host.id, secret || null)
   return { ...host, hasSecret: host.id in readSecrets() }
+}
+
+// ---- snippets ----
+
+export const listSnippets = (): Snippet[] => readJson<Snippet[]>('snippets.json', [])
+
+export function saveSnippet(input: Omit<Snippet, 'id'> & { id?: string }): Snippet[] {
+  const text = String(input.text ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '')
+  if (!text.trim()) throw new Error('A snippet needs at least one command')
+  const snippet: Snippet = { id: input.id ?? randomUUID(), name: String(input.name ?? '').trim() || text.split('\n')[0].trim(), text }
+  const all = listSnippets()
+  const i = all.findIndex((s) => s.id === snippet.id)
+  if (i >= 0) all[i] = snippet
+  else all.push(snippet)
+  writeJsonAtomic('snippets.json', all)
+  return all
+}
+
+export function deleteSnippet(id: string): Snippet[] {
+  const all = listSnippets().filter((s) => s.id !== id)
+  writeJsonAtomic('snippets.json', all)
+  return all
 }
 
 export function touchHost(id: string): void {

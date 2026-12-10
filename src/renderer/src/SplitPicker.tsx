@@ -76,7 +76,8 @@ export default function SplitPicker(p: Props) {
   const edges = useScrollEdges(listRef, 'y')
   const [query, setQuery] = useState('')
   const [side, setSideState] = useState(loadSide)
-  const [active, setActive] = useState(0)
+  // Highlighted row: none until the pointer is on one or an arrow key picks one.
+  const [active, setActive] = useState(-1)
   const setSide = (s: SideChoice): void => {
     setSideState(s)
     try {
@@ -123,9 +124,10 @@ export default function SplitPicker(p: Props) {
   }, [query, p.hosts, p.ports, p.busyPorts, p.liveHostIds, p.same])
 
   const enabled = items.map((it, i) => (it.disabled ? -1 : i)).filter((i) => i >= 0)
-  // Keep the highlight on a usable row as the list changes.
+  // A new search starts with nothing highlighted; a row that went away or can't be used loses it.
+  useEffect(() => setActive(-1), [query])
   useEffect(() => {
-    if (!enabled.includes(active)) setActive(enabled[0] ?? -1)
+    if (active >= 0 && !enabled.includes(active)) setActive(-1)
   }, [items])
   useEffect(() => {
     listRef.current?.querySelector('.picker-item.active')?.scrollIntoView({ block: 'nearest' })
@@ -150,10 +152,16 @@ export default function SplitPicker(p: Props) {
     const it = items[i]
     if (it && !it.disabled) p.onPick(it.target, side)
   }
+  /** Enter: the highlighted row; with none, the first usable match of a search. */
+  const pickFromKeyboard = (): void => {
+    if (active >= 0) pick(active)
+    else if (query.trim() && enabled.length) pick(enabled[0])
+  }
 
   const step = (dir: 1 | -1) => {
     if (!enabled.length) return
     const at = enabled.indexOf(active)
+    if (at < 0) return setActive(dir > 0 ? enabled[0] : enabled[enabled.length - 1])
     setActive(enabled[(at + dir + enabled.length) % enabled.length])
   }
 
@@ -178,7 +186,7 @@ export default function SplitPicker(p: Props) {
           step(e.key === 'ArrowDown' ? 1 : -1)
         } else if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
           e.preventDefault()
-          pick(active)
+          pickFromKeyboard()
         }
       }}
     >
@@ -217,7 +225,13 @@ export default function SplitPicker(p: Props) {
         spellCheck={false}
         onChange={(e) => setQuery(e.target.value)}
       />
-      <div ref={listRef} className={`picker-list scroll-fade scroll-fade-y${fadeClass(edges)}`} role="listbox" aria-label="Hosts">
+      <div
+        ref={listRef}
+        className={`picker-list scroll-fade scroll-fade-y${fadeClass(edges)}`}
+        role="listbox"
+        aria-label="Hosts"
+        onMouseLeave={() => setActive(-1)}
+      >
         {items.map((it, i) => (
           <button
             key={it.key}

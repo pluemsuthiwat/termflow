@@ -76,6 +76,15 @@ const RULES: { kind: Kind; re: string; keyword: boolean; check?: (s: string) => 
   { kind: 'warn', re: `${B}(?:notconnect|warning|half-duplex)${E}`, keyword: true }
 ]
 
+/** IPv4 addresses (with an optional /prefix) in one line of text, as [start, end) offsets. */
+export function findIps(text: string): [number, number][] {
+  const rule = RULES[0]
+  const re = new RegExp(rule.re, 'g')
+  const out: [number, number][] = []
+  for (let m = re.exec(text); m; m = re.exec(text)) if (rule.check!(m[0])) out.push([m.index, m.index + m[0].length])
+  return out
+}
+
 /** What a tail held back could still grow into ("#" = digits, " " = any spaces). */
 const PREFIXES = [
   'up/up',

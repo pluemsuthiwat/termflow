@@ -2755,6 +2755,7 @@ button.rec:hover {
 
 .picker-foot .btn {
   flex: 1;
+  justify-content: center;
 }
 
 /* ---- dragging panes, tabs and hosts ---- */
@@ -3250,4 +3251,65 @@ button.rec:hover {
   100% {
     opacity: 0;
   }
+}
+
+/* Host form: commands typed after login. */
+textarea.login-commands {
+  font: 12px/1.5 Menlo, monospace;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  outline: none;
+  resize: vertical;
+  min-height: 52px;
+  user-select: text;
+}
+
+textarea.login-commands:focus {
+  border-color: var(--accent);
+}
+
+/* ---- snippets: the user's own saved commands ---- */
+
+.snippet-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.snippet-row .picker-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.snippet-row .pane-btn {
+  flex-shrink: 0;
+  visibility: hidden;
+}
+
+.snippet-row.active .pane-btn,
+.snippet-row .pane-btn:focus-visible {
+  visibility: visible;
+}
+
+.snippet-preview {
+  font-family: Menlo, monospace;
+}
+
+.snippet-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.zoom-hud-scope {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  text-align: center;
 }

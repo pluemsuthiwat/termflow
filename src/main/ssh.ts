@@ -332,7 +332,9 @@ function openShell(sessionId: string, session: Session, rows: number, cols: numb
     }
     session.stream = stream
     if (host.logSession) session.log = openLog('ssh', host.name || host.host)
+    let lastOutput = Date.now()
     const onData = (chunk: Buffer): void => {
+      lastOutput = Date.now()
       data(sessionId, chunk)
       session.log?.write(chunk)
     }
@@ -341,7 +343,30 @@ function openShell(sessionId: string, session: Session, rows: number, cols: numb
     stream.on('exit', () => (session.exited = true))
     stream.on('close', () => client.end())
     status(sessionId, { state: 'ready', logFile: session.log?.file })
+    void sendLoginCommands(sessionId, stream, () => lastOutput)
   })
+}
+
+/** Output quiet this long = the banner is done and the prompt is up. */
+const PROMPT_QUIET_MS = 700
+/** Don't wait for quiet longer than this (a device that keeps printing). */
+const PROMPT_WAIT_MAX_MS = 5000
+const LOGIN_LINE_DELAY_MS = 200
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** The host's "Commands after login", typed once the prompt is up; stops if the session goes away. */
+async function sendLoginCommands(sessionId: string, stream: ClientChannel, lastOutput: () => number): Promise<void> {
+  const lines = store.loginLines(sessions.get(sessionId)?.host.loginCommands)
+  if (!lines.length) return
+  const alive = (): boolean => sessions.get(sessionId)?.stream === stream
+  const start = Date.now()
+  while (alive() && Date.now() - lastOutput() < PROMPT_QUIET_MS && Date.now() - start < PROMPT_WAIT_MAX_MS) await sleep(100)
+  for (const line of lines) {
+    if (!alive()) return
+    write(sessionId, line + '\r')
+    await sleep(LOGIN_LINE_DELAY_MS)
+  }
 }
 
 /** Log in without opening a shell, so a wrong password is caught before a tab opens. */

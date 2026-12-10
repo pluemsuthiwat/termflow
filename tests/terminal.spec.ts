@@ -216,6 +216,20 @@ test.describe('broadcast input', () => {
     expect(inputs(srvB)).toEqual(['show clock', 'show users'])
   })
 
+  test('a snippet goes to every pane while broadcasting', async () => {
+    const { srvA, srvB, win } = await twoPanes()
+    await broadcastBtn(win).click()
+    await win.getByRole('button', { name: 'Snippets' }).click()
+    const picker = win.getByRole('dialog', { name: 'Snippets' })
+    await expect(picker).toContainText('to 2 panes (broadcast)')
+    await picker.getByRole('button', { name: 'New snippet' }).click()
+    await picker.getByLabel('Snippet commands').fill('show clock\nshow arp')
+    await picker.getByRole('button', { name: 'Save' }).click()
+    await picker.getByRole('option').first().click()
+    await expect.poll(() => inputs(srvA)).toEqual(['show clock', 'show arp'])
+    await expect.poll(() => inputs(srvB)).toEqual(['show clock', 'show arp'])
+  })
+
   test('a multi-line paste asks once, names the pane count and goes to every pane', async () => {
     const { srvA, srvB, win } = await twoPanes()
     await broadcastBtn(win).click()
@@ -246,6 +260,27 @@ test.describe('broadcast input', () => {
   })
 })
 
+test.describe('address menu', () => {
+  test('an address of a saved host connects to it beside the pane or in a new tab', async () => {
+    const { a, srvA, win } = await setup()
+    await connectTo(win, a.name, PW)
+    await expectReady(win)
+    // The device echoes it back; nothing is sent until Enter.
+    await win.keyboard.type('127.0.0.1')
+    const box = (await activeTerm(win).getByText(/127\.0\.0\.1/).last().boundingBox())!
+    // The address is the last 9 characters on that line: aim at its middle.
+    const at = { x: box.x + box.width - 20, y: box.y + box.height / 2 }
+    await win.mouse.move(at.x, at.y)
+    await win.mouse.click(at.x, at.y, { button: 'right' })
+    // Hosts in these tests all live at 127.0.0.1: the first saved one is offered.
+    await expect(win.getByRole('menuitem', { name: `SSH to ${a.name} in a new tab` })).toBeVisible()
+    await win.getByRole('menuitem', { name: `SSH to ${a.name} in a split` }).click()
+    await enterPassword(win)
+    await expect(panes(win)).toHaveCount(2)
+    await expect.poll(() => shells(srvA)).toBe(2)
+  })
+})
+
 test.describe('split button and picker', () => {
   const picker = (win: Page) => win.getByRole('dialog', { name: /Split with|Open in new tab/ })
 
@@ -260,6 +295,19 @@ test.describe('split button and picker', () => {
     await expect(picker(win).getByRole('textbox', { name: 'Search hosts' })).toBeFocused()
     // Same device first, then hosts.
     await expect(picker(win).getByRole('option').first()).toContainText('Same device')
+    // Nothing is highlighted until the pointer or an arrow key picks a row; Enter alone does nothing.
+    await expect(picker(win).locator('.picker-item.active')).toHaveCount(0)
+    await win.keyboard.press('Enter')
+    await expect(picker(win)).toBeVisible()
+    await picker(win).getByRole('option').first().hover()
+    await expect(picker(win).locator('.picker-item.active')).toContainText('Same device')
+    // Pointer off the list (still inside the picker, which stays open).
+    const head = (await picker(win).locator('.picker-head').boundingBox())!
+    await win.mouse.move(head.x + 4, head.y + 4)
+    await expect(picker(win).locator('.picker-item.active')).toHaveCount(0)
+    await win.keyboard.press('ArrowDown')
+    await expect(picker(win).locator('.picker-item.active')).toContainText('Same device')
+    await picker(win).getByRole('textbox', { name: 'Search hosts' }).focus()
     await picker(win).getByRole('button', { name: 'Left' }).click()
     await win.keyboard.type('router-2')
     await expect(picker(win).getByRole('option')).toHaveCount(1)
@@ -623,7 +671,7 @@ test('text size follows ⌘+ / ⌘− and the font dialog, and is remembered', a
   await expect(win.getByRole('status', { name: 'Text size' })).toHaveText('110%')
   await menu(app, 'Default Text Size')
   await expect.poll(fontOf).toMatch(/^13px/)
-  await expect(win.getByRole('status', { name: 'Text size' })).toHaveText('100%')
+  await expect(win.getByRole('status', { name: 'Text size' })).toHaveText('All panes100%')
 
   await menu(app, 'Terminal Font…')
   await win.getByLabel('Font', { exact: true }).fill('Monaco')

@@ -96,6 +96,8 @@ export interface Host {
   legacy: boolean
   /** Write a plain-text session log to the logs directory. */
   logSession: boolean
+  /** SSH: lines typed for the user after each login (and after a reconnect), one command per line. */
+  loginCommands?: string
   /** ISO time of the last successful login. */
   lastConnectedAt?: string
 }
@@ -109,6 +111,14 @@ export interface HostInput extends Omit<Host, 'id'> {
   id?: string
   /** undefined = keep existing secret, '' = delete, otherwise replace. */
   secret?: string
+}
+
+/** A command (or several lines) the user saved to send with one click. */
+export interface Snippet {
+  id: string
+  name: string
+  /** One command per line. */
+  text: string
 }
 
 /** hostId of a local shell session (the user's login shell on this Mac). */
@@ -201,6 +211,10 @@ export type MenuAction =
   | 'splitDown'
   | 'highlightKeywords'
   | 'broadcast'
+  | 'saveOutput'
+  | 'fontBiggerAll'
+  | 'fontSmallerAll'
+  | 'snippets'
   | 'splitWith'
   | 'zoomPane'
   | 'evenOut'
@@ -251,6 +265,12 @@ export interface ShellApi {
   sendBreak(sessionId: string): void
   /** Tick (or untick) View › Highlight Keywords to match the saved setting. */
   setKeywordsMenu(enabled: boolean): void
+
+  /** Ask where to save terminal output, then write it; the saved path, or null when cancelled. */
+  saveText(defaultName: string, text: string): Promise<string | null>
+  listSnippets(): Promise<Snippet[]>
+  saveSnippet(s: Omit<Snippet, 'id'> & { id?: string }): Promise<Snippet[]>
+  deleteSnippet(id: string): Promise<Snippet[]>
 
   /** Put text on the clipboard (the page itself has no clipboard access). */
   copyText(text: string): Promise<void>

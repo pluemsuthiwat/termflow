@@ -343,6 +343,18 @@ export function HostForm({
                 {forget && <span className="muted">Saved secret will be removed.</span>}
               </label>
             )}
+            <label>
+              Commands after login <span className="muted">(optional)</span>
+              <textarea
+                className="login-commands"
+                value={h.loginCommands ?? ''}
+                onChange={(e) => set('loginCommands', e.target.value)}
+                rows={3}
+                spellCheck={false}
+                placeholder="One command per line"
+              />
+              <span className="muted">Typed for you once the device's prompt appears, after every login and reconnect.</span>
+            </label>
           </>
         )}
         <div className="log-row">

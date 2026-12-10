@@ -8,7 +8,7 @@ import type { SerialSettings, SessionStatus } from '../../shared/types'
 import { Modal } from './dialogs'
 import { fadeClass, useScrollEdges } from './scrollEdges'
 import { IconBroadcast, IconMaximize, IconSplit } from './icons'
-import { Highlighter, type HighlightColors } from './highlight'
+import { findIps, Highlighter, type HighlightColors } from './highlight'
 import { fontStack, type TermFont } from './font'
 import type { Rect } from './layout'
 
@@ -38,6 +38,10 @@ export interface Tab {
   detail?: string
   /** Console cable was pulled: reconnect by itself when it comes back (cleared once connected). */
   waitingForCable?: boolean
+  /** Local shell: typed once it starts, e.g. "ping 10.1.1.1". */
+  startCommand?: string
+  /** Text size of this pane alone (⌘+ / ⌘−); unset = the size all panes use. */
+  fontSize?: number
 }
 
 /** Commands from the menu, sent to the focused pane. */
@@ -47,6 +51,8 @@ export interface PaneHandle {
   findPrevious(): void
   /** Give the terminal keyboard focus again (after a button took it). */
   focus(): void
+  /** The selected text, or (nothing selected) everything in the scrollback, as plain text. */
+  output(): { text: string; selection: boolean }
 }
 
 interface Props {
@@ -68,6 +74,8 @@ interface Props {
   /** Broadcast in its tab: undefined = off; else whether this pane takes part and how many panes get its typing. */
   broadcast?: { included: boolean; panes: number }
   onToggleBroadcast: () => void
+  /** Right-click on an IP address in the output (without a /prefix), at window point x, y. */
+  onIpMenu: (ip: string, x: number, y: number) => void
   onFocus: () => void
   onClose: () => void
   onMoveToTab: () => void
@@ -101,13 +109,16 @@ function pasteLines(text: string): string[] {
   return text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n')
 }
 
-export default function TerminalView({ tab, visible, focused, split, zoomed, rect, font, keywords, onInput, broadcast, onToggleBroadcast, onFocus, onClose, onMoveToTab, onSplit, onZoom, onDragStart, register, cable }: Props) {
+export default function TerminalView({ tab, visible, focused, split, zoomed, rect, font, keywords, onInput, broadcast, onToggleBroadcast, onIpMenu, onFocus, onClose, onMoveToTab, onSplit, onZoom, onDragStart, register, cable }: Props) {
   const el = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
   const highlighterRef = useRef<Highlighter | null>(null)
   // Latest callback for the handlers set up once on mount.
   const onInputRef = useRef(onInput)
   onInputRef.current = onInput
+  const onIpMenuRef = useRef(onIpMenu)
+  onIpMenuRef.current = onIpMenu
+  const startSent = useRef(false)
   /** Set just before onData fires for the user's own keys or paste (not the terminal's automatic replies). */
   const typing = useRef(false)
   const fitRef = useRef<FitAddon | null>(null)
@@ -160,7 +171,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
   }
 
   // Menu commands read the latest query through this ref.
-  const handle = useRef<Omit<PaneHandle, 'focus'>>(null!)
+  const handle = useRef<Omit<PaneHandle, 'focus' | 'output'>>(null!)
   handle.current = {
     find: openFind,
     findNext: () => (findOpen ? findNext() : openFind()),
@@ -209,7 +220,23 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       find: () => handle.current.find(),
       findNext: () => handle.current.findNext(),
       findPrevious: () => handle.current.findPrevious(),
-      focus: () => term.focus()
+      focus: () => term.focus(),
+      output: () => {
+        const selected = term.getSelection()
+        if (selected) return { text: selected, selection: true }
+        // Lines wrapped by the terminal's width join back into one.
+        const buf = term.buffer.normal
+        const lines: string[] = []
+        for (let i = 0; i < buf.length; i++) {
+          const line = buf.getLine(i)
+          if (!line) continue
+          const text = line.translateToString(true)
+          if (line.isWrapped && lines.length) lines[lines.length - 1] += text
+          else lines.push(text)
+        }
+        while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
+        return { text: lines.join('\n') + '\n', selection: false }
+      }
     })
     const ips = new Highlighter(HIGHLIGHT, (data) => term.write(data), keywords)
     highlighterRef.current = ips
@@ -274,6 +301,40 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       setPending(text)
     }
     el.current!.addEventListener('paste', onPaste, true)
+
+    /** The address shown at a window point, if any: the cell under it, from the screen's size in cells. */
+    const ipAt = (x: number, y: number): string | undefined => {
+      const screen = term.element?.querySelector('.xterm-screen')?.getBoundingClientRect()
+      if (!screen || !screen.width || !screen.height) return undefined
+      const col = Math.floor(((x - screen.left) / screen.width) * term.cols)
+      const row = Math.floor(((y - screen.top) / screen.height) * term.rows)
+      if (col < 0 || col >= term.cols || row < 0 || row >= term.rows) return undefined
+      const buf = term.buffer.active
+      const line = buf.getLine(buf.viewportY + row)
+      if (!line) return undefined
+      // Text of the row with the column each character sits in (wide characters take two).
+      let text = ''
+      const colOf: number[] = []
+      for (let c = 0; c < term.cols; c++) {
+        const cell = line.getCell(c)
+        if (!cell || cell.getWidth() === 0) continue
+        const chars = cell.getChars() || ' '
+        for (const ch of chars) {
+          text += ch
+          colOf.push(c)
+        }
+      }
+      const hit = findIps(text).find(([from, to]) => colOf[from] <= col && col <= colOf[to - 1])
+      return hit && text.slice(hit[0], hit[1]).split('/')[0]
+    }
+    const onContextMenu = (e: MouseEvent): void => {
+      const ip = ipAt(e.clientX, e.clientY)
+      if (!ip) return
+      e.preventDefault()
+      e.stopPropagation()
+      onIpMenuRef.current(ip, e.clientX, e.clientY)
+    }
+    el.current!.addEventListener('contextmenu', onContextMenu, true)
     // xterm flags its own user input right before onData; it has no public API for it.
     const core = (term as unknown as { _core?: { coreService?: { onUserInput?: (cb: () => void) => { dispose(): void } } } })._core
     const userInputSub = core?.coreService?.onUserInput?.(() => (typing.current = true))
@@ -291,6 +352,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       register(sessionId, null)
       ro.disconnect()
       node.removeEventListener('paste', onPaste, true)
+      node.removeEventListener('contextmenu', onContextMenu, true)
       userInputSub?.dispose()
       offData()
       offPorts()
@@ -352,6 +414,11 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       clearTimeout(r.timer)
       r.active = false
       term.write(`\x1b[32mReconnected.\x1b[0m\r\n`)
+    }
+    // A local shell opened for a command (e.g. Ping from the address menu) types it once.
+    if (s.state === 'ready' && tab.kind === 'local' && tab.startCommand && !startSent.current) {
+      startSent.current = true
+      window.shell.write(tab.sessionId, tab.startCommand + '\r')
     }
     if (s.state === 'ready' && tab.kind === 'serial') {
       // Consoles stay silent until they get a keypress.

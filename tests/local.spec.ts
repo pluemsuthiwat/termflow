@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
+import fs from 'node:fs'
 import os from 'node:os'
+import path from 'node:path'
 import { activeTerm, confirmClose, expectReady, launchApp, menu, newDataDir, typeLine, type Launched } from './helpers'
 
 // A plain shell so the test doesn't depend on the user's zsh setup.
@@ -128,6 +130,203 @@ test.describe('local terminal', () => {
     await expectReady(win)
     await typeLine(win, 'echo below-$((3*3))')
     await expect(activeTerm(win)).toContainText('below-9')
+  })
+})
+
+test.describe('save output and snippets', () => {
+  /** The next save dialog answers with this file. */
+  const saveTo = (app: Launched['app'], file: string) =>
+    app.evaluate(({ dialog }, f) => {
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath: f })) as typeof dialog.showSaveDialog
+    }, file)
+
+  test('Save Output writes the whole scrollback, or only the selection', async () => {
+    ui = await launchApp(newDataDir(), SHELL)
+    const { win, app } = ui
+    await win.getByRole('button', { name: 'New terminal' }).click()
+    await expectReady(win)
+    await typeLine(win, 'for i in 1 2 3; do echo row-$i; done')
+    await expect(activeTerm(win)).toContainText('row-3')
+
+    const all = path.join(os.tmpdir(), `termflow-all-${Date.now()}.txt`)
+    await saveTo(app, all)
+    await menu(app, 'Save Output…')
+    await expect.poll(() => fs.existsSync(all)).toBe(true)
+    const text = fs.readFileSync(all, 'utf8')
+    expect(text).toMatch(/row-1\nrow-2\nrow-3\n/)
+    expect(text).not.toContain('\x1b')
+
+    // Double-click selects one word: only that is saved.
+    const sel = path.join(os.tmpdir(), `termflow-sel-${Date.now()}.txt`)
+    await saveTo(app, sel)
+    // xterm's screen layer takes the pointer: click where the word is, as a person would.
+    const word = (await activeTerm(win).getByText('row-2', { exact: true }).last().boundingBox())!
+    await win.mouse.dblclick(word.x + 8, word.y + word.height / 2)
+    await menu(app, 'Save Output…')
+    await expect.poll(() => fs.existsSync(sel) && fs.readFileSync(sel, 'utf8')).toBe('row-2')
+    fs.rmSync(all, { force: true })
+    fs.rmSync(sel, { force: true })
+  })
+
+  test('snippets: add, send line by line, search, edit, delete; kept between launches', async () => {
+    const dataDir = newDataDir()
+    ui = await launchApp(dataDir, SHELL)
+    const { win } = ui
+    await win.getByRole('button', { name: 'New terminal' }).click()
+    await expectReady(win)
+    const picker = win.getByRole('dialog', { name: 'Snippets' })
+
+    await win.getByRole('button', { name: 'Snippets' }).click()
+    await expect(picker).toContainText('No snippets yet')
+    // Esc steps back from the form to the list, then closes.
+    await picker.getByRole('button', { name: 'New snippet' }).click()
+    await expect(picker.getByLabel('Snippet commands')).toBeVisible()
+    await win.keyboard.press('Escape')
+    await expect(picker.getByLabel('Snippet commands')).toHaveCount(0)
+    await expect(picker).toContainText('No snippets yet')
+    await picker.getByRole('button', { name: 'New snippet' }).click()
+    await picker.getByLabel('Snippet name').fill('Two echoes')
+    await picker.getByLabel('Snippet commands').fill('echo snip-$((2+3))\necho snip-$((4*4))')
+    await picker.getByRole('button', { name: 'Save' }).click()
+    await expect(picker.getByRole('option')).toHaveCount(1)
+    await expect(picker.getByRole('option')).toContainText('echo snip-$((2+3)) (+1 more)')
+
+    await picker.getByRole('option', { name: /Two echoes/ }).click()
+    await expect(picker).toHaveCount(0)
+    await expect(activeTerm(win)).toContainText('snip-5')
+    await expect(activeTerm(win)).toContainText('snip-16')
+
+    // ⌘J opens it again; search, then Enter sends the highlighted one.
+    await menu(ui.app, 'Snippets…')
+    await picker.getByRole('button', { name: 'New snippet' }).click()
+    await picker.getByLabel('Snippet commands').fill('echo other-$((3*3))')
+    await picker.getByRole('button', { name: 'Save' }).click()
+    await expect(picker.getByRole('option')).toHaveCount(2)
+    // No name given: the first line is its name.
+    await expect(picker.getByRole('option', { name: /^echo other/ })).toHaveCount(1)
+    // Nothing is highlighted until the pointer or an arrow key picks a row.
+    await expect(picker.locator('.picker-item.active')).toHaveCount(0)
+    await picker.getByRole('option', { name: /Two echoes/ }).hover()
+    await expect(picker.locator('.picker-item.active')).toHaveText(/Two echoes/)
+    await picker.getByLabel('Search snippets').focus()
+    await win.keyboard.type('other')
+    await expect(picker.locator('.picker-item.active')).toHaveCount(0)
+    await expect(picker.getByRole('option')).toHaveCount(1)
+    await win.keyboard.press('Enter')
+    await expect(activeTerm(win)).toContainText('other-9')
+
+    await menu(ui.app, 'Snippets…')
+    await picker.getByRole('option', { name: /Two echoes/ }).hover()
+    await picker.getByRole('button', { name: 'Edit Two echoes' }).click()
+    await picker.getByLabel('Snippet name').fill('Renamed')
+    await picker.getByRole('button', { name: 'Save' }).click()
+    await expect(picker.getByRole('option', { name: /Renamed/ })).toHaveCount(1)
+    await picker.getByRole('option', { name: /Renamed/ }).hover()
+    // Cancel (or Esc) keeps it.
+    await picker.getByRole('button', { name: 'Delete Renamed' }).click()
+    await picker.getByRole('button', { name: 'Cancel' }).click()
+    await expect(picker.getByRole('option')).toHaveCount(2)
+    await picker.getByRole('button', { name: 'Delete Renamed' }).click()
+    await win.keyboard.press('Escape')
+    await expect(picker).toBeVisible()
+    await expect(picker.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
+    await picker.getByRole('option', { name: /Renamed/ }).hover()
+    await picker.getByRole('button', { name: 'Delete Renamed' }).click()
+    await picker.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(picker.getByRole('option')).toHaveCount(1)
+    await win.keyboard.press('Escape')
+    await expect(picker).toHaveCount(0)
+
+    await ui.app.close()
+    ui = await launchApp(dataDir, SHELL)
+    await ui.win.getByRole('button', { name: 'New terminal' }).click()
+    await expectReady(ui.win)
+    await ui.win.getByRole('button', { name: 'Snippets' }).click()
+    await expect(ui.win.getByRole('dialog', { name: 'Snippets' }).getByRole('option')).toHaveText([/echo other/])
+  })
+})
+
+test.describe('text size per pane', () => {
+  test('⌘+ / ⌘− zoom the focused pane only; ⌥⌘+ / ⌥⌘− and Default Text Size act on every pane', async () => {
+    ui = await launchApp(newDataDir(), SHELL)
+    const { win, app } = ui
+    await win.getByRole('button', { name: 'New terminal' }).click()
+    await expectReady(win)
+    await menu(app, 'Split Right')
+    await expect(win.locator('.pane:not([hidden])')).toHaveCount(2)
+    await expect(win.locator('.pane .dot.ready')).toHaveCount(2)
+    const sizes = () =>
+      win.locator('.pane:not([hidden]) .xterm-rows').evaluateAll((els) => els.map((el) => getComputedStyle(el).fontSize))
+    const hud = win.getByRole('status', { name: 'Text size' })
+    await expect.poll(sizes).toEqual(['13px', '13px'])
+
+    // The focused pane (the new one, on the right) grows alone.
+    await menu(app, 'Bigger Text')
+    await expect.poll(sizes).toEqual(['13px', '14.3px'])
+    await expect(hud).toHaveText('110%')
+    await menu(app, 'Bigger Text')
+    await expect.poll(sizes).toEqual(['13px', '15.6px'])
+
+    // All panes: one step from the shared size; the pane's own zoom is dropped.
+    await menu(app, 'Bigger Text in All Panes')
+    await expect.poll(sizes).toEqual(['14.3px', '14.3px'])
+    await expect(hud).toHaveText('All panes110%')
+    await menu(app, 'Smaller Text in All Panes')
+    await expect.poll(sizes).toEqual(['13px', '13px'])
+
+    await menu(app, 'Smaller Text')
+    await expect.poll(sizes).toEqual(['13px', '11.7px'])
+    await expect(hud).toHaveText('90%')
+    await menu(app, 'Default Text Size')
+    await expect.poll(sizes).toEqual(['13px', '13px'])
+    await expect(hud).toHaveText('All panes100%')
+  })
+})
+
+test.describe('address menu', () => {
+  /** Right-click the last place `text` is shown on its own in the focused pane. */
+  async function rightClick(win: Launched['win'], text: string): Promise<void> {
+    const box = (await activeTerm(win).getByText(text, { exact: true }).last().boundingBox())!
+    await win.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await win.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' })
+  }
+
+  test('right-click an address: copy it, ping it beside, or start a new host for it', async () => {
+    ui = await launchApp(newDataDir(), SHELL)
+    const { win, app } = ui
+    await win.getByRole('button', { name: 'New terminal' }).click()
+    await expectReady(win)
+    await typeLine(win, 'echo 127.0.0.1')
+    await expect(activeTerm(win).getByText('127.0.0.1', { exact: true }).last()).toBeVisible()
+
+    await rightClick(win, '127.0.0.1')
+    await expect(win.getByRole('menuitem')).toHaveText(['Copy 127.0.0.1', 'Ping 127.0.0.1 in a split', 'New host for 127.0.0.1…'])
+    await win.getByRole('menuitem', { name: 'Copy 127.0.0.1' }).click()
+    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe('127.0.0.1')
+
+    // Ping opens a terminal beside this one, already running it.
+    await rightClick(win, '127.0.0.1')
+    await win.getByRole('menuitem', { name: 'Ping 127.0.0.1 in a split' }).click()
+    await expect(win.locator('.pane:not([hidden])')).toHaveCount(2)
+    await expect(win.locator('.pane.focused .pane-title')).toHaveText('ping 127.0.0.1')
+    await expect(activeTerm(win)).toContainText('bytes from 127.0.0.1', { timeout: 15_000 })
+
+    // No saved host at that address: the new-host form, address filled in.
+    await win.locator('.pane', { has: win.locator('.pane-title', { hasText: /^Terminal$/ }) }).locator('.term-pane').click()
+    await rightClick(win, '127.0.0.1')
+    await win.getByRole('menuitem', { name: 'New host for 127.0.0.1…' }).click()
+    await expect(win.locator('.modal label', { hasText: 'Host / IP' }).locator('input')).toHaveValue('127.0.0.1')
+  })
+
+  test('text that is not an address keeps the normal right-click', async () => {
+    ui = await launchApp(newDataDir(), SHELL)
+    const { win } = ui
+    await win.getByRole('button', { name: 'New terminal' }).click()
+    await expectReady(win)
+    await typeLine(win, 'echo plainword')
+    await expect(activeTerm(win).getByText('plainword', { exact: true }).last()).toBeVisible()
+    await rightClick(win, 'plainword')
+    await expect(win.getByRole('menuitem')).toHaveCount(0)
   })
 })
 

@@ -91,6 +91,25 @@ test.describe('host management', () => {
     expect(secretsFile(dataDir)[id]).toBeUndefined()
   })
 
+  test('commands after login are saved one per line, blank lines left out, and can be cleared', async () => {
+    const { win, dataDir } = await start()
+    await menu(ui!.app, 'New Host…')
+    await field(win, 'Host / IP').fill('10.0.0.7')
+    await field(win, 'Username').fill('admin')
+    const commands = win.locator('.modal label', { hasText: 'Commands after login' }).locator('textarea')
+    await commands.fill('first command  \n\n   \nsecond command\n')
+    await win.locator('.modal').getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(win.locator('.modal')).toHaveCount(0)
+    expect(hostsFile(dataDir)[0].loginCommands).toBe('first command\nsecond command')
+
+    await rowAction(win, '10.0.0.7', 'Edit…')
+    await expect(commands).toHaveValue('first command\nsecond command')
+    await commands.fill('  \n')
+    await win.locator('.modal').getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(win.locator('.modal')).toHaveCount(0)
+    expect(hostsFile(dataDir)[0].loginCommands).toBeUndefined()
+  })
+
   test('delete asks for confirmation', async () => {
     const a = host(22, { name: 'keep-me' })
     const b = host(22, { name: 'delete-me' })
