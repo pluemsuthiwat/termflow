@@ -281,6 +281,36 @@ test.describe('address menu', () => {
   })
 })
 
+test.describe('long lines', () => {
+  test('a line that wraps shows its last character in full at the right edge', async () => {
+    const { a, win } = await setup()
+    await connectTo(win, a.name, PW)
+    await expectReady(win)
+    await typeLine(win, 'x'.repeat(400))
+    await expect(activeTerm(win)).toContainText('xxxxxxxxxx')
+    const edge = await win.evaluate(() => {
+      const pane = document.querySelector('.pane.focused:not([hidden])')!
+      const rows = [...pane.querySelectorAll<HTMLElement>('.xterm-rows > div')]
+      // A full row: the widest text on screen.
+      let widest = { text: 0, row: rows[0] }
+      for (const row of rows) {
+        const range = document.createRange()
+        range.selectNodeContents(row)
+        const right = range.getBoundingClientRect().right
+        if (right > widest.text) widest = { text: right, row }
+      }
+      const box = widest.row.getBoundingClientRect()
+      const clipsX = getComputedStyle(widest.row).overflowX !== 'visible'
+      const bar = pane.querySelector('.scrollbar.vertical')!.getBoundingClientRect()
+      // Where the row stops showing text, and where the text actually ends.
+      return { shown: clipsX ? box.right : Infinity, text: widest.text, bar: bar.left }
+    })
+    expect(edge.text).toBeLessThanOrEqual(edge.shown)
+    // Spilling past the row stays clear of the scrollbar.
+    expect(edge.text).toBeLessThanOrEqual(edge.bar)
+  })
+})
+
 test.describe('split button and picker', () => {
   const picker = (win: Page) => win.getByRole('dialog', { name: /Split with|Open in new tab/ })
 

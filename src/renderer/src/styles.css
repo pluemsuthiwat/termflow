@@ -727,6 +727,15 @@ kbd {
   user-select: text;
 }
 
+/* xterm's DOM renderer clips each row to cols × cell width, but the browser draws
+   glyphs a hair wider than xterm measures, so a full row ends a pixel or two past
+   that box and the last character at the right edge was cut. Let rows spill
+   sideways into the gap before the scrollbar; keep the vertical clip. */
+.term-pane .xterm-rows > div {
+  overflow-x: visible !important;
+  overflow-y: clip !important;
+}
+
 /* Terminal scrollbar: a thin rounded pill inside xterm's 14px track (the track stays the grab area). */
 .term-pane .xterm-scrollable-element > .scrollbar.vertical > .slider {
   left: 4px !important;
