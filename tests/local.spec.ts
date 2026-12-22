@@ -419,3 +419,76 @@ test.describe('closing local shells', () => {
     await expect(win.locator('.tab:not(.home)')).toHaveCount(0)
   })
 })
+
+test.describe('open text files', () => {
+  /** The next open dialog answers with these files. */
+  const pick = (app: Launched['app'], files: string[]) =>
+    app.evaluate(({ dialog }, f) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: f })) as typeof dialog.showOpenDialog
+    }, files)
+  const write = (name: string, data: string | Buffer): string => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'termflow-open-')), name)
+    fs.writeFileSync(file, data)
+    return file
+  }
+
+  test('a config opens at its top in terminal green, read-only, and closes without asking', async () => {
+    ui = await launchApp(newDataDir(), SHELL)
+    const { win, app } = ui
+    const lines = Array.from({ length: 25_000 }, (_, i) => `line ${i + 1}`)
+    await pick(app, [write('sw01.cfg', ['hostname SW01', 'ip address 10.1.1.1', ...lines, 'the end'].join('\r\n'))])
+    await win.getByRole('button', { name: 'Open file' }).click()
+    await expect(win.locator('.tab.active .tab-title')).toHaveText('sw01.cfg')
+    // The first line is still there: long files are not cut to the usual scrollback.
+    await expect(activeTerm(win)).toContainText('hostname SW01')
+    const color = (text: string) => activeTerm(win).locator('span', { hasText: text }).last().evaluate((el) => getComputedStyle(el).color)
+    expect(await color('hostname SW01')).toBe('rgb(60, 207, 110)')
+    expect(await color('10.1.1.1')).toBe('rgb(226, 71, 159)')
+
+    await win.keyboard.type('zzz')
+    await win.keyboard.press('End')
+    await expect(activeTerm(win)).toContainText('the end')
+    await expect(activeTerm(win)).not.toContainText('zzz')
+    await win.keyboard.press('Home')
+    await expect(activeTerm(win)).toContainText('hostname SW01')
+
+    await menu(app, 'Close Tab')
+    await expect(win.locator('.tab:not(.home)')).toHaveCount(0)
+    await expect(win.locator('.modal')).toHaveCount(0)
+  })
+
+  test('Thai (UTF-8, Windows-874, UTF-16) and control codes read as plain text', async () => {
+    ui = await launchApp(newDataDir(), SHELL)
+    const { win, app } = ui
+    const files = [
+      // Long, and opened behind the others: it must still show its top.
+      write('utf8.txt', 'ไทย one\n' + 'more\n'.repeat(500)),
+      write('win874.txt', Buffer.from([0xe4, 0xb7, 0xc2, 0x20, 0x74, 0x77, 0x6f])),
+      write('utf16.txt', Buffer.from('\ufeffไทย three', 'utf16le')),
+      write('codes.log', 'before\x1b[2J\x1b[?1049h\x1b[31m after')
+    ]
+    await pick(app, files)
+    await menu(app, 'Open File…')
+    await expect(win.locator('.tab:not(.home)')).toHaveCount(4)
+    for (const [i, text] of ['ไทย one', 'ไทย two', 'ไทย three', 'before after'].entries()) {
+      await win.locator('.tab:not(.home)').nth(i).click()
+      await expect(activeTerm(win)).toContainText(text)
+    }
+  })
+
+  test('a binary file is refused with a message; the others still open', async () => {
+    ui = await launchApp(newDataDir(), SHELL)
+    const { win, app } = ui
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = (async (...args: unknown[]) => {
+        ;(globalThis as { shown?: unknown }).shown = args[args.length - 1]
+        return { response: 0, checkboxChecked: false }
+      }) as typeof dialog.showMessageBox
+    })
+    await pick(app, [write('fw.bin', Buffer.from([1, 0, 2, 0])), write('notes', 'plain notes')])
+    await menu(app, 'Open File…')
+    await expect(win.locator('.tab:not(.home) .tab-title')).toHaveText(['notes'])
+    const detail = await app.evaluate(() => (globalThis as { shown?: { detail?: string } }).shown?.detail)
+    expect(detail).toBe('fw.bin: It is not a text file.')
+  })
+})

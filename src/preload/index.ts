@@ -34,6 +34,7 @@ const api: ShellApi = {
   setKeywordsMenu: (enabled) => ipcRenderer.send('menu:keywords', enabled),
   copyText: (text) => ipcRenderer.invoke('app:copyText', text),
   saveText: (name, text) => ipcRenderer.invoke('app:saveText', name, text),
+  openFiles: () => ipcRenderer.invoke('file:open'),
   listSnippets: () => ipcRenderer.invoke('snippets:list'),
   saveSnippet: (s) => ipcRenderer.invoke('snippets:save', s),
   deleteSnippet: (id) => ipcRenderer.invoke('snippets:delete', id),

@@ -666,6 +666,11 @@ kbd {
   color: var(--text);
 }
 
+.tab > svg,
+.pane-header > svg {
+  flex-shrink: 0;
+}
+
 .tab-title {
   white-space: nowrap;
   overflow: hidden;
@@ -2485,7 +2490,8 @@ kbd {
 
 /* Beside the tabs: centred on the tab labels, which sit at the bottom of the bar. */
 .tabbar-btn.sidebar-toggle,
-.tabbar-btn.new-local {
+.tabbar-btn.new-local,
+.tabbar-btn.open-file {
   align-self: flex-end;
   padding: 4px;
   margin-bottom: 2px;

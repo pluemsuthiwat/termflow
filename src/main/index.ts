@@ -16,8 +16,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { LOCAL_HOST_ID, type ConnectRequest, type HostInput, type LoginRequest, type MenuAction, type PromptAnswer } from '../shared/types'
+import { LOCAL_HOST_ID, type ConnectRequest, type HostInput, type LoginRequest, type MenuAction, type OpenedFile, type PromptAnswer } from '../shared/types'
 import * as local from './local'
+import { readTextFile } from './open-file'
 import * as serial from './serial'
 import { attach } from './session-io'
 import * as ssh from './ssh'
@@ -260,6 +261,33 @@ handle('app:saveText', async (defaultName: string, text: string) => {
   fs.writeFileSync(res.filePath, String(text), { mode: 0o600 })
   return res.filePath
 })
+// Like the TFTP folder, files are only ever picked here: the page can't name a path to read.
+handle('file:open', async () => {
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  // No type filter: configs come with any extension, or none.
+  const opts: Electron.OpenDialogOptions = { title: 'Open text file', properties: ['openFile', 'multiSelections', 'showHiddenFiles'] }
+  const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+  if (res.canceled) return []
+  const opened: OpenedFile[] = []
+  const failed: string[] = []
+  for (const file of res.filePaths) {
+    try {
+      opened.push(await readTextFile(file))
+    } catch (err) {
+      failed.push(`${path.basename(file)}: ${(err as Error).message}`)
+    }
+  }
+  if (failed.length) {
+    const box: Electron.MessageBoxOptions = {
+      type: 'warning',
+      message: failed.length === 1 ? 'This file can’t be opened.' : `${failed.length} files can’t be opened.`,
+      detail: failed.join('\n')
+    }
+    // Not awaited: files that did open show right away.
+    void (win ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box))
+  }
+  return opened
+})
 handle('tftp:state', () => tftp.state())
 handle('tftp:start', () => tftp.start())
 handle('tftp:stop', () => tftp.stop())
@@ -304,6 +332,7 @@ function buildMenu(): void {
         { label: 'Back', accelerator: 'CmdOrCtrl+[', click: toRenderer('back') },
         { label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+\\', click: toRenderer('toggleSidebar') },
         { label: 'New Host…', accelerator: 'CmdOrCtrl+N', click: toRenderer('newHost') },
+        { label: 'Open File…', accelerator: 'CmdOrCtrl+O', click: toRenderer('openFile') },
         { label: 'Search Hosts', accelerator: 'CmdOrCtrl+K', click: toRenderer('search') },
         { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: toRenderer('closeTab') },
         { label: 'Send Break', accelerator: 'CmdOrCtrl+B', click: toRenderer('sendBreak') },

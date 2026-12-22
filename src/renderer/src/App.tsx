@@ -18,7 +18,7 @@ import { AboutDialog } from './About'
 import { TftpDialog } from './Tftp'
 import Dashboard from './Dashboard'
 import { CloseSessionsDialog, CONSOLE_BAUDS, ConsoleDialog, FontDialog, GroupDialog, HostForm, PasswordDialog, PromptDialog, loadLastConsole } from './dialogs'
-import { IconBroadcast, IconCopy, IconGrid, IconList, IconPlug, IconPlus, IconServer, IconSidebar, IconSplit, IconTerminal } from './icons'
+import { IconBroadcast, IconCopy, IconGrid, IconList, IconLogs, IconPlug, IconPlus, IconServer, IconSidebar, IconSplit, IconTerminal } from './icons'
 import ContextMenu, { type MenuItem, type MenuState } from './ContextMenu'
 import {
   dividers,
@@ -61,10 +61,14 @@ interface View {
   muted?: string[]
 }
 
+/** Panes of a tab that take typing: all but the open files. */
+const typable = (v: View, tabs: Tab[]): string[] =>
+  paneIds(v.layout).filter((id) => tabs.find((t) => t.sessionId === id)?.kind !== 'file')
+
 /** Panes that get typing from `sessionId`: the tab's included panes while broadcasting, else only itself. */
-function receivers(v: View | undefined, sessionId: string): string[] {
+function receivers(v: View | undefined, sessionId: string, tabs: Tab[]): string[] {
   if (!v?.broadcast) return [sessionId]
-  const ids = paneIds(v.layout)
+  const ids = typable(v, tabs)
   if (ids.length < 2 || v.muted?.includes(sessionId)) return [sessionId]
   return ids.filter((id) => !v.muted?.includes(id))
 }
@@ -314,7 +318,7 @@ export default function App() {
     // "(2)", "(3)"… only among tabs with the same name ("Terminal", not "ping 10.1.1.1").
     const same = tabs.filter((t) => t.hostId === tab.hostId && t.title.replace(/ \(\d+\)$/, '') === tab.title).length
     const title = tab.title + (same ? ` (${same + 1})` : '')
-    setTabs((ts) => [...ts, { ...tab, sessionId, title, status: { state: 'connecting' } }])
+    setTabs((ts) => [...ts, { ...tab, sessionId, title, status: { state: tab.kind === 'file' ? 'ready' : 'connecting' } }])
     // The pane it was meant to sit next to may have closed while logging in: open a tab instead.
     const into = placement && viewsRef.current.find((v) => v.id === placement.viewId && hasPane(v.layout, placement.target))
     if (into && placement) {
@@ -386,6 +390,8 @@ export default function App() {
   }
 
   const activeView = views.find((v) => v.id === activeId)
+  /** The focused pane shows a file: nothing can be typed or sent there. */
+  const fileFocused = tabs.find((t) => t.sessionId === activeView?.focused)?.kind === 'file'
 
   /** Beside a pane (default: the focused one of the shown tab); 'auto' splits along its longer side. */
   const splitPlacement = (side: SideChoice = 'auto', target?: { viewId: string; sessionId: string }): Placement => {
@@ -464,7 +470,7 @@ export default function App() {
 
   /** Broadcast typing to every pane of a tab, or stop; typing carries on in the focused pane. */
   const toggleBroadcast = (viewId: string): void => {
-    updateView(viewId, (v) => (paneIds(v.layout).length < 2 && !v.broadcast ? v : { ...v, broadcast: !v.broadcast, muted: undefined }))
+    updateView(viewId, (v) => (typable(v, tabs).length < 2 && !v.broadcast ? v : { ...v, broadcast: !v.broadcast, muted: undefined }))
     const v = viewsRef.current.find((x) => x.id === viewId)
     if (v) paneHandles.current.get(v.focused)?.focus()
   }
@@ -480,7 +486,7 @@ export default function App() {
   /** Input typed in a pane: to that session, or to every pane of a broadcasting tab that is connected. */
   const sendInput = (sessionId: string, data: string, typed: boolean): void => {
     const v = viewsRef.current.find((x) => hasPane(x.layout, sessionId))
-    const to = typed ? receivers(v, sessionId) : [sessionId]
+    const to = typed ? receivers(v, sessionId, tabsRef.current) : [sessionId]
     for (const id of to) {
       if (id === sessionId || tabsRef.current.find((t) => t.sessionId === id)?.status.state === 'ready') window.shell.write(id, data)
     }
@@ -492,12 +498,12 @@ export default function App() {
   const closeSnippets = useCallback(() => setSnippetAnchor(null), [])
   const openSnippets = (): void => {
     const btn = document.querySelector<HTMLElement>('.snippets-btn')
-    if (btn && activeView) setSnippetAnchor(btn.getBoundingClientRect())
+    if (btn && activeView && !fileFocused) setSnippetAnchor(btn.getBoundingClientRect())
   }
   /** Where a snippet sent now would go, for the picker's heading. */
   const snippetTarget = (): string => {
     if (!activeView) return ''
-    const to = receivers(activeView, activeView.focused).filter((id) => id === activeView.focused || tabs.find((t) => t.sessionId === id)?.status.state === 'ready')
+    const to = receivers(activeView, activeView.focused, tabs).filter((id) => id === activeView.focused || tabs.find((t) => t.sessionId === id)?.status.state === 'ready')
     const title = tabs.find((t) => t.sessionId === activeView.focused)?.title ?? ''
     return to.length > 1 ? `${to.length} panes (broadcast)` : title
   }
@@ -505,7 +511,7 @@ export default function App() {
   const sendSnippet = async (text: string): Promise<void> => {
     const view = activeView
     setSnippetAnchor(null)
-    if (!view) return
+    if (!view || fileFocused) return
     const id = view.focused
     paneHandles.current.get(id)?.focus()
     const lines = text.split('\n')
@@ -589,6 +595,11 @@ export default function App() {
   const openLocal = (placement?: Placement, command?: string): void =>
     addTab({ hostId: LOCAL_HOST_ID, title: command ? command : 'Terminal', kind: 'local', startCommand: command }, undefined, placement)
 
+  /** Pick text files; each opens read-only in its own tab. */
+  const openFiles = async (): Promise<void> => {
+    for (const file of await window.shell.openFiles()) addTab({ hostId: `file:${file.path}`, title: file.name, kind: 'file', file })
+  }
+
   const savePortAsHost = (port: SerialPortInfo): void =>
     setEditing({
       ...emptyHost,
@@ -626,7 +637,7 @@ export default function App() {
   // Closing panes whose session is still connected asks first; a local shell only while it runs a program.
   // ids: everything to close; ask: the sessions the question is about.
   const [closeAsk, setCloseAsk] = useState<{ ids: string[]; ask: string[] } | null>(null)
-  const liveOf = (ids: string[]): Tab[] => tabs.filter((t) => ids.includes(t.sessionId) && t.status.state === 'ready')
+  const liveOf = (ids: string[]): Tab[] => tabs.filter((t) => ids.includes(t.sessionId) && t.kind !== 'file' && t.status.state === 'ready')
   const requestClose = async (ids: string[]): Promise<void> => {
     const live = liveOf(ids)
     const locals = live.filter((t) => t.kind === 'local').map((t) => t.sessionId)
@@ -780,6 +791,7 @@ export default function App() {
       const focused = activeView?.focused
       if (action === 'closeTab' && focused) closeTab(focused)
       else if (action === 'selectTab' && typeof arg === 'number' && views[arg]) setActiveId(views[arg].id)
+      else if (action === 'openFile') void openFiles()
       else if (action === 'splitWith') {
         const btn = document.querySelector<HTMLElement>('.split-btn')
         if (btn) openPicker(btn)
@@ -860,7 +872,7 @@ export default function App() {
   }
 
   const liveHostIds = useMemo(
-    () => new Set(tabs.filter((t) => t.status.state === 'ready').map((t) => t.hostId)),
+    () => new Set(tabs.filter((t) => t.kind !== 'file' && t.status.state === 'ready').map((t) => t.hostId)),
     [tabs]
   )
 
@@ -952,6 +964,9 @@ export default function App() {
           <button className="tabbar-btn new-local" onClick={() => openLocal()} title="New terminal on this Mac" aria-label="New terminal">
             <IconPlus size={15} />
           </button>
+          <button className="tabbar-btn open-file" onClick={() => void openFiles()} title="Open a text or config file (⌘O)" aria-label="Open file">
+            <IconLogs size={14} />
+          </button>
           <ScrollRow className="tabbar-tabs">
             {views.map((v, i) => {
               const t = tabs.find((x) => x.sessionId === v.focused)
@@ -964,11 +979,11 @@ export default function App() {
                   className={`tab ${v.id === activeId ? 'active' : ''}`}
                   onClick={() => setActiveId(v.id)}
                   onPointerDown={(e) => startDrag(e, { kind: 'view', viewId: v.id }, panes > 1 ? `${t.title} +${panes - 1}` : t.title)}
-                  title={`⌘${i + 1}`}
+                  title={t.file ? `${t.file.path} (⌘${i + 1})` : `⌘${i + 1}`}
                 >
-                  <span className={`dot ${t.status.state}`} />
+                  {t.kind === 'file' ? <IconLogs size={13} /> : <span className={`dot ${t.status.state}`} />}
                   <span className="tab-title">{t.title}</span>
-                  {panes > 1 && v.broadcast && (
+                  {v.broadcast && typable(v, tabs).length > 1 && (
                     <span className="tab-broadcast" title="Broadcasting: typing goes to every pane" aria-label="Broadcasting">
                       <IconBroadcast size={12} />
                     </span>
@@ -1015,7 +1030,7 @@ export default function App() {
               TFTP
             </button>
           )}
-          {activeView && (
+          {activeView && !fileFocused && (
             <button
               className="tabbar-btn snippets-btn"
               onClick={(e) => (snippetAnchor ? setSnippetAnchor(null) : setSnippetAnchor(e.currentTarget.getBoundingClientRect()))}
@@ -1026,7 +1041,7 @@ export default function App() {
               <IconList size={15} />
             </button>
           )}
-          {activeView && activeView.layout.kind === 'split' && (
+          {activeView && typable(activeView, tabs).length > 1 && (
             <button
               className={`tabbar-btn broadcast-btn ${activeView.broadcast ? 'on' : ''}`}
               onClick={() => toggleBroadcast(activeView.id)}
@@ -1101,7 +1116,9 @@ export default function App() {
                 keywords={keywords}
                 onInput={(data, typed) => sendInput(t.sessionId, data, typed)}
                 broadcast={
-                  view.broadcast && split ? { included: !view.muted?.includes(t.sessionId), panes: receivers(view, t.sessionId).length } : undefined
+                  view.broadcast && t.kind !== 'file' && typable(view, tabs).length > 1
+                    ? { included: !view.muted?.includes(t.sessionId), panes: receivers(view, t.sessionId, tabs).length }
+                    : undefined
                 }
                 onToggleBroadcast={() => toggleMuted(view.id, t.sessionId)}
                 onIpMenu={(ip, x, y) => openIpMenu(view.id, t.sessionId, ip, x, y)}
@@ -1252,8 +1269,8 @@ export default function App() {
           mode={picker.target ? 'split' : 'tab'}
           targetTitle={tabs.find((t) => t.sessionId === picker.target?.sessionId)?.title}
           same={
-            // A local pane's "same device" is the Terminal row.
-            picker.target && tabs.find((t) => t.sessionId === picker.target?.sessionId)?.kind !== 'local'
+            // A local pane's "same device" is the Terminal row; a file has no device.
+            picker.target && !['local', 'file'].includes(tabs.find((t) => t.sessionId === picker.target?.sessionId)?.kind ?? '')
               ? {
                   label: `Same device (${tabs.find((t) => t.sessionId === picker.target?.sessionId)?.title ?? ''})`,
                   disabled: sameHostOf(picker.target.sessionId) ? undefined : 'A console port can only be open once'

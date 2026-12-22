@@ -77,6 +77,7 @@ Set `TERMFLOW_DATA_DIR` to use a different data directory.
   - Drag a pane by its header, a tab, or a host from the sidebar onto any edge of a pane; drop a pane on the tab bar to give it its own tab; Esc cancels
   - Host menu → **Open in Split**, ⌥-click / ⌥↵ a host, ⌘D / ⌘⇧D split right / down with the same device, ⌥⌘ arrows move between panes, drag a divider to resize (double-click evens it out), Shell → Even Out Panes, ⌘W closes the focused pane
   - Panes keep their sessions through every layout change; a console port already open is greyed out
+- Open text files (⌘O, or the page button beside +): configs, logs, `.txt` or any other text, read-only in a tab that looks and works like a terminal (colours, find, text size, split beside a session); arrows, Space, Page Up / Down, Home and End scroll. Up to 5 MB
 - Find in the terminal (⌘F, ⌘G / ⌘⇧G), with match count and match case
 - Multi-line paste asks first and shows what will run; "Paste line by line" sends one line every 150 ms for slow consoles, with progress and Stop
 - Text size ⌘+ / ⌘− and View → Terminal Font…, remembered

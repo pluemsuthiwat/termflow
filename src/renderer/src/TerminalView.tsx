@@ -4,10 +4,10 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal } from '@xterm/xterm'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { isSameCable } from '../../shared/serial-ports'
-import type { SerialSettings, SessionStatus } from '../../shared/types'
+import type { OpenedFile, SerialSettings, SessionStatus } from '../../shared/types'
 import { Modal } from './dialogs'
 import { fadeClass, useScrollEdges } from './scrollEdges'
-import { IconBroadcast, IconMaximize, IconSplit } from './icons'
+import { IconBroadcast, IconLogs, IconMaximize, IconSplit } from './icons'
 import { findIps, Highlighter, type HighlightColors } from './highlight'
 import { fontStack, type TermFont } from './font'
 import type { Rect } from './layout'
@@ -20,6 +20,8 @@ const HIGHLIGHT: HighlightColors = { ip: '#e2479f', bad: '#ff5c57', good: '#00ff
 
 /** Pause between lines for "Paste line by line", so slow consoles and device buffers keep up. */
 const LINE_DELAY_MS = 150
+/** A file goes to the terminal in pieces of this size. */
+const FILE_CHUNK = 64 * 1024
 /** Matches highlighted at once; the count shows "1000+" beyond that. */
 const HIGHLIGHT_LIMIT = 1000
 
@@ -29,8 +31,11 @@ export interface Tab {
   title: string
   secret?: string
   status: SessionStatus
-  /** Serial console tab; `serial` is only set for quick port sessions. Local = shell on this Mac. */
-  kind?: 'ssh' | 'serial' | 'local'
+  /** Serial console tab; `serial` is only set for quick port sessions. Local = shell on this Mac.
+   *  File = a text file shown read-only; it has no session and its status is always ready. */
+  kind?: 'ssh' | 'serial' | 'local' | 'file'
+  /** File tab: its text and where it came from. */
+  file?: OpenedFile
   serial?: SerialSettings
   /** Quick serial session that writes a session log. */
   log?: boolean
@@ -179,11 +184,16 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
   }
 
   useEffect(() => {
+    const { file } = tab
     const term = new Terminal({
       fontFamily: fontStack(font.family),
       fontSize: font.size,
-      cursorBlink: true,
-      scrollback: 20000,
+      cursorBlink: !file,
+      cursorInactiveStyle: file ? 'none' : 'outline',
+      disableStdin: !!file,
+      scrollOnUserInput: !file,
+      // A file is kept whole, with room for its long lines to wrap in a narrow pane.
+      scrollback: file ? file.text.split('\n').length + Math.ceil(file.text.length / 20) : 20000,
       macOptionIsMeta: true,
       // Search highlights use the decoration API.
       allowProposedApi: true,
@@ -290,12 +300,12 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       // Mouse reports (clicks in vim, htop…) belong to this pane only.
       onInputRef.current(data, typed && !/^\x1b\[(?:M|<)/.test(data))
     })
-    const resizeSub = term.onResize(({ rows, cols }) => window.shell.resize(sessionId, rows, cols))
+    const resizeSub = term.onResize(({ rows, cols }) => !file && window.shell.resize(sessionId, rows, cols))
 
     // Several lines pasted at once run as commands on the device: confirm first.
     const onPaste = (e: ClipboardEvent): void => {
       const text = e.clipboardData?.getData('text/plain') ?? ''
-      if (statusRef.current.state !== 'ready' || pasteLines(text).length < 2) return
+      if (file || statusRef.current.state !== 'ready' || pasteLines(text).length < 2) return
       e.preventDefault()
       e.stopImmediatePropagation()
       setPending(text)
@@ -344,7 +354,38 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
     })
     ro.observe(el.current!)
 
-    connect(tab.secret)
+    if (file) {
+      // Keys move through the file, like a pager.
+      term.attachCustomKeyEventHandler((e) => {
+        if (e.type !== 'keydown' || e.metaKey || e.ctrlKey || e.altKey) return true
+        if (e.key === 'ArrowUp') term.scrollLines(-1)
+        else if (e.key === 'ArrowDown') term.scrollLines(1)
+        else if (e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)) term.scrollPages(-1)
+        else if (e.key === 'PageDown' || e.key === ' ') term.scrollPages(1)
+        else if (e.key === 'Home') term.scrollToTop()
+        else if (e.key === 'End') term.scrollToBottom()
+        else return true
+        e.preventDefault()
+        return false
+      })
+      term.write('\x1b[?25l') // no cursor
+      const bytes = new TextEncoder().encode(file.text.replace(/\n$/, '').replace(/\n/g, '\r\n'))
+      for (let i = 0; i < bytes.length; i += FILE_CHUNK) ips.push(bytes.subarray(i, i + FILE_CHUNK))
+      ips.reset() // writes out what it still holds back
+      // Start at the top. xterm can only scroll once the pane has been drawn (a file opened together
+      // with others stays hidden until its tab is shown), so check after each draw until it is there.
+      term.write('', () => {
+        let tries = 0
+        const sub = term.onRender(() =>
+          requestAnimationFrame(() => {
+            if (!alive.current) return
+            if (term.buffer.active.viewportY === 0 || ++tries > 60) sub.dispose()
+            else term.scrollToTop()
+          })
+        )
+        term.refresh(0, term.rows - 1)
+      })
+    } else connect(tab.secret)
 
     const node = el.current!
     return () => {
@@ -362,7 +403,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
       inputSub.dispose()
       resizeSub.dispose()
       resultsSub.dispose()
-      window.shell.close(sessionId)
+      if (!file) window.shell.close(sessionId)
       term.dispose()
     }
     // A tab connects exactly once on mount; reconnects are driven by Enter.
@@ -497,7 +538,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
     >
       {split && (
         <div className="pane-header" title="Drag to move this pane" onPointerDown={onDragStart}>
-          <span className={`dot ${s.state}`} />
+          {tab.kind === 'file' ? <IconLogs size={12} /> : <span className={`dot ${s.state}`} />}
           <span className="pane-title">{tab.title}</span>
           {s.state === 'ready' && s.logFile && (
             <button className="rec" title={`Logging to ${s.logFile} — click to show in Finder`} onClick={() => s.logFile && window.shell.revealLog(s.logFile)}>

@@ -197,6 +197,7 @@ export interface AppInfo {
 /** Menu items handled by the page; `arg` is a tab index (selectTab) or a direction (focusPane). */
 export type MenuAction =
   | 'closeTab'
+  | 'openFile'
   | 'tftp'
   | 'selectTab'
   | 'newHost'
@@ -226,6 +227,13 @@ export type MenuAction =
   | 'fontSmaller'
   | 'fontReset'
   | 'fontDialog'
+
+/** A text file picked by the user, cleaned of control codes; lines end in \n. */
+export interface OpenedFile {
+  path: string
+  name: string
+  text: string
+}
 
 export interface ShellApi {
   listHosts(): Promise<HostView[]>
@@ -268,6 +276,8 @@ export interface ShellApi {
 
   /** Ask where to save terminal output, then write it; the saved path, or null when cancelled. */
   saveText(defaultName: string, text: string): Promise<string | null>
+  /** Ask for text files and read them; empty when cancelled. Files that can't be shown are reported and left out. */
+  openFiles(): Promise<OpenedFile[]>
   listSnippets(): Promise<Snippet[]>
   saveSnippet(s: Omit<Snippet, 'id'> & { id?: string }): Promise<Snippet[]>
   deleteSnippet(id: string): Promise<Snippet[]>

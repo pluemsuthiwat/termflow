@@ -138,7 +138,7 @@ export default function Dashboard(p: Props) {
     }
   }
 
-  const live = useMemo(() => new Set(p.tabs.filter((t) => t.status.state === 'ready').map((t) => t.hostId)), [p.tabs])
+  const live = useMemo(() => new Set(p.tabs.filter((t) => t.kind !== 'file' && t.status.state === 'ready').map((t) => t.hostId)), [p.tabs])
   const tree = useMemo(() => buildTree(p.groups, p.hosts), [p.groups, p.hosts])
   const node = p.path ? findNode(tree.roots, p.path) : undefined
   const { path, onNavigate } = p
@@ -639,7 +639,7 @@ export default function Dashboard(p: Props) {
       )}
 
       <p className="dash-foot muted">
-        ⌘0 dashboard · ⌘K search · ⌘1–9 switch tabs · ⌘W close · ⌘T split with… · ⌘F find · ⌘N new host
+        ⌘0 dashboard · ⌘K search · ⌘1–9 switch tabs · ⌘W close · ⌘T split with… · ⌘F find · ⌘N new host · ⌘O open file
         {p.version && <span className="dash-version">Termflow v{p.version}</span>}
       </p>
 
