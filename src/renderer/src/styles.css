@@ -2794,6 +2794,17 @@ button.rec:hover {
   transition: left 0.08s, top 0.08s, width 0.08s, height 0.08s;
 }
 
+/* Where a dragged tab lands in the tab bar. */
+.tab-drop-line {
+  position: fixed;
+  z-index: 30;
+  pointer-events: none;
+  width: 3px;
+  transform: translateX(-50%);
+  background: var(--accent);
+  border-radius: 2px;
+}
+
 .drag-chip {
   position: fixed;
   z-index: 31;

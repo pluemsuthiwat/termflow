@@ -69,7 +69,7 @@ Set `TERMFLOW_DATA_DIR` to use a different data directory.
 - Password is checked before a tab opens: a wrong one is reported in the dialog (one attempt per click, no AAA lockout), and a rejected saved password can be replaced right there
 - Old devices just work, no setting: legacy algorithms (DH group14/gex/group1-sha1, aes-cbc/3des-cbc/blowfish/arcfour, ssh-dss, hmac-sha1-96/md5) are offered after the modern ones, so modern devices still negotiate modern crypto. Hosts that needed them get a `legacy` badge automatically
 - Trust-on-first-use host key check, loud warning when a key changes
-- Tabs (⌘1–9, ⌘W), keepalive every 15 s, Enter to reconnect
+- Tabs (⌘1–9, ⌘W; drag one along the tab bar to reorder), keepalive every 15 s, Enter to reconnect
 - Closing a tab (✕), a pane (✕ / ⌘W) or the app (⌘Q / the window's close button) while SSH, console or terminal sessions are still connected asks first and lists each one; ended sessions close without asking
 - Split panes: several devices side by side in one tab, arranged any way you like
   - **Split button** (top right of the tab bar, ⌘T): search hosts or console ports, or type `user@host`; choose the side (Auto / ← → ↑ ↓, or ⌥ + arrow), Enter connects. On the Dashboard it opens a new tab instead

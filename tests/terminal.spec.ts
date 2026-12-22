@@ -499,6 +499,41 @@ test.describe('drag and drop', () => {
     expect(srvA.openSessions() + srvB.openSessions()).toBe(2)
   })
 
+  test('a tab dragged along the tab bar changes places without reconnecting; Esc cancels', async () => {
+    const { a, b, srvA, srvB, win, app } = await setup()
+    await connectTo(win, a.name, PW)
+    await expectReady(win)
+    await connectTo(win, b.name, PW)
+    await expectReady(win)
+    await win.getByRole('button', { name: 'New terminal' }).click()
+    await expectReady(win)
+    const tabs = win.locator('.tab:not(.home)')
+    const titles = win.locator('.tab:not(.home) .tab-title')
+    await expect(titles).toHaveText([a.name, b.name, 'Terminal'])
+
+    await drag(win, tabs.nth(2), tabs.nth(0), 0.2, 0.5, false)
+    await expect(win.locator('.tab-drop-line')).toBeVisible()
+    await win.keyboard.press('Escape')
+    await win.mouse.up()
+    await expect(win.locator('.tab-drop-line')).toHaveCount(0)
+    await expect(titles).toHaveText([a.name, b.name, 'Terminal'])
+
+    // To the front, then the first one to the end.
+    await drag(win, tabs.nth(2), tabs.nth(0), 0.2, 0.5)
+    await expect(titles).toHaveText(['Terminal', a.name, b.name])
+    await drag(win, tabs.nth(0), tabs.nth(2), 0.9, 0.5)
+    await expect(titles).toHaveText([a.name, b.name, 'Terminal'])
+    // Between the two others.
+    await drag(win, tabs.nth(0), tabs.nth(1), 0.9, 0.5)
+    await expect(titles).toHaveText([b.name, a.name, 'Terminal'])
+
+    // ⌘1 follows the new order, and nothing reconnected.
+    await menu(app, 'Tab 1')
+    await expect(win.locator('.tab.active .tab-title')).toHaveText(b.name)
+    expect(shells(srvA) + shells(srvB)).toBe(2)
+    expect(srvA.openSessions() + srvB.openSessions()).toBe(2)
+  })
+
   test('a tab dragged onto a pane joins it; a sidebar host dragged onto an edge opens there', async () => {
     const { a, b, srvA, srvB, win } = await setup()
     await connectTo(win, a.name, PW)

@@ -75,8 +75,17 @@ function receivers(v: View | undefined, sessionId: string, tabs: Tab[]): string[
 
 /** Something being dragged onto a pane. */
 type DragSource = { kind: 'pane'; sessionId: string } | { kind: 'view'; viewId: string } | { kind: 'host'; host: HostView }
-/** Beside a pane (on `side`), or out of the split into a new tab (dropped on the tab bar). */
-type Drop = { kind: 'pane'; viewId: string; sessionId: string; side: Side; rect: DOMRect } | { kind: 'newTab' }
+/**
+ * Beside a pane (on `side`), out of the split into a new tab (a pane dropped on the tab bar), or a tab to
+ * another place in the tab bar: in front of tab `before`, or last. x, top, height: where the marker goes.
+ */
+type Drop =
+  | { kind: 'pane'; viewId: string; sessionId: string; side: Side; rect: DOMRect }
+  | { kind: 'newTab' }
+  | { kind: 'reorder'; before?: string; x: number; top: number; height: number }
+
+/** Dragging a tab this close to an end of a full tab strip scrolls it. */
+const TAB_SCROLL_EDGE = 36
 
 /** Where a new session goes: its own tab, or beside a pane of an open tab. */
 type Placement = { viewId: string; target: string; side: Side } | undefined
@@ -678,9 +687,26 @@ export default function App() {
 
   const [drag, setDrag] = useState<{ label: string; x: number; y: number; drop?: Drop } | null>(null)
 
+  /** Where in the tab bar a tab dropped at `x` goes; undefined when it would stay in place. */
+  const findTabPlace = (x: number, viewId: string): Drop | undefined => {
+    const strip = document.querySelector('.tabbar-tabs')
+    const els = [...(strip?.querySelectorAll<HTMLElement>('.tab[data-view]') ?? [])]
+    if (!strip || !els.length) return undefined
+    const rects = els.map((el) => el.getBoundingClientRect())
+    const found = rects.findIndex((r) => x < r.left + r.width / 2)
+    const to = found < 0 ? els.length : found
+    const from = els.findIndex((el) => el.dataset.view === viewId)
+    if (to === from || to === from + 1) return undefined
+    const box = strip.getBoundingClientRect()
+    const edge = to < els.length ? rects[to].left - 1 : rects[to - 1].right + 1
+    const { top, height } = rects[0]
+    return { kind: 'reorder', before: els[to]?.dataset.view, x: Math.min(box.right, Math.max(box.left, edge)), top, height }
+  }
+
   /** What is under the pointer, or undefined when dropping there does nothing. */
   const findDrop = (x: number, y: number, source: DragSource): Drop | undefined => {
     const els = document.elementsFromPoint(x, y)
+    if (source.kind === 'view' && els.some((el) => el.classList.contains('tabbar'))) return findTabPlace(x, source.viewId)
     // Hovering another tab while carrying a pane or host shows that tab, so it can be dropped there.
     const tabEl = els.find((el) => el instanceof HTMLElement && el.dataset.view) as HTMLElement | undefined
     if (tabEl) {
@@ -704,6 +730,16 @@ export default function App() {
 
   const applyDrop = (source: DragSource, drop: Drop): void => {
     if (drop.kind === 'newTab') return source.kind === 'pane' ? moveToTab(source.sessionId) : undefined
+    if (drop.kind === 'reorder') {
+      if (source.kind !== 'view') return
+      return setViews((vs) => {
+        const moved = vs.find((v) => v.id === source.viewId)
+        if (!moved) return vs
+        const rest = vs.filter((v) => v !== moved)
+        const i = rest.findIndex((v) => v.id === drop.before)
+        return i < 0 ? [...rest, moved] : [...rest.slice(0, i), moved, ...rest.slice(i)]
+      })
+    }
     const placement = { viewId: drop.viewId, target: drop.sessionId, side: drop.side }
     if (source.kind === 'host') return connectHost(source.host, placement)
     const vs = viewsRef.current
@@ -742,13 +778,32 @@ export default function App() {
     const sy = e.clientY
     let active = false
     let drop: Drop | undefined
+    let x = sx
+    let y = sy
+    const update = (): void => {
+      drop = findDrop(x, y, source)
+      setDrag({ label, x, y, drop })
+    }
     const move = (ev: PointerEvent): void => {
       if (!active && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return
       active = true
-      drop = findDrop(ev.clientX, ev.clientY, source)
-      setDrag({ label, x: ev.clientX, y: ev.clientY, drop })
+      x = ev.clientX
+      y = ev.clientY
+      update()
     }
+    // More tabs than fit: holding a tab at an end of the strip brings the hidden ones in.
+    const scroll = source.kind === 'view' ? setInterval(() => {
+      const strip = active && document.querySelector('.tabbar-tabs')
+      if (!strip) return
+      const box = strip.getBoundingClientRect()
+      if (y < box.top || y > box.bottom) return
+      const before = strip.scrollLeft
+      if (x < box.left + TAB_SCROLL_EDGE) strip.scrollLeft -= 8
+      else if (x > box.right - TAB_SCROLL_EDGE) strip.scrollLeft += 8
+      if (strip.scrollLeft !== before) update()
+    }, 16) : undefined
     const end = (ev: Event): void => {
+      clearInterval(scroll)
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', end)
       window.removeEventListener('keydown', onKey, true)
@@ -1252,6 +1307,9 @@ export default function App() {
                 height: drag.drop.side === 'up' || drag.drop.side === 'down' ? drag.drop.rect.height / 2 : drag.drop.rect.height
               }}
             />
+          )}
+          {drag.drop?.kind === 'reorder' && (
+            <div className="tab-drop-line" style={{ left: drag.drop.x, top: drag.drop.top, height: drag.drop.height }} />
           )}
           <div className="drag-chip" style={{ left: drag.x + 12, top: drag.y + 12 }}>
             {drag.label}
