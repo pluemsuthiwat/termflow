@@ -265,9 +265,15 @@ handle('app:saveText', async (defaultName: string, text: string) => {
 handle('file:open', async () => {
   const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
   // No type filter: configs come with any extension, or none.
-  const opts: Electron.OpenDialogOptions = { title: 'Open text file', properties: ['openFile', 'multiSelections', 'showHiddenFiles'] }
+  // Its own last folder: macOS shares one between all of the app's dialogs.
+  const opts: Electron.OpenDialogOptions = {
+    title: 'Open text file',
+    defaultPath: store.openFileDir(),
+    properties: ['openFile', 'multiSelections', 'showHiddenFiles']
+  }
   const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
-  if (res.canceled) return []
+  if (res.canceled || !res.filePaths[0]) return []
+  store.setOpenFileDir(path.dirname(res.filePaths[0]))
   const opened: OpenedFile[] = []
   const failed: string[] = []
   for (const file of res.filePaths) {

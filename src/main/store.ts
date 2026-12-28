@@ -20,6 +20,7 @@ import type { Host, HostInput, HostView, Snippet } from '../shared/types'
 //   secrets.json      passwords / key passphrases, encrypted with a Keychain-held key
 //   known_hosts.json  trusted host-key fingerprints, keyed by "host:port"
 //   tftp.json         the TFTP server's folder
+//   open-file.json    the folder "Open File…" was last used in
 //   logs/ssh/         SSH session logs
 //   logs/console/     console (serial) session logs
 export const dataDir = (): string => app.getPath('userData')
@@ -254,4 +255,25 @@ export function tftpRoot(): string {
 
 export function setTftpRoot(root: string): void {
   writeJsonAtomic('tftp.json', { root })
+}
+
+// ---- open file ----
+
+/** Where "Open File…" starts: the folder last opened from, or Documents when there is none (or it is gone). */
+export function openFileDir(): string {
+  try {
+    const { dir } = readJson<{ dir?: string }>('open-file.json', {})
+    if (dir && fs.statSync(dir).isDirectory()) return dir
+  } catch {
+    // Folder removed, drive unplugged, or an unreadable file: only a convenience, so start over.
+  }
+  return app.getPath('documents')
+}
+
+export function setOpenFileDir(dir: string): void {
+  try {
+    writeJsonAtomic('open-file.json', { dir })
+  } catch {
+    // Not worth keeping the file from opening.
+  }
 }

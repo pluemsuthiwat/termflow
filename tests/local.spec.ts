@@ -432,6 +432,42 @@ test.describe('open text files', () => {
     return file
   }
 
+  test('the dialog starts in the folder last opened from, also after a restart', async () => {
+    const dataDir = newDataDir()
+    ui = await launchApp(dataDir, SHELL)
+    const file = write('sw01.cfg', 'hostname SW01')
+    /** Opens the dialog, answers it, and returns the folder it started in. */
+    const open = async (answer: { canceled: boolean; filePaths: string[] }): Promise<string | undefined> => {
+      const { app, win } = ui!
+      await app.evaluate(({ dialog }, a) => {
+        const g = globalThis as unknown as { startedIn?: string }
+        g.startedIn = undefined
+        dialog.showOpenDialog = (async (...args: unknown[]) => {
+          g.startedIn = (args[args.length - 1] as { defaultPath?: string }).defaultPath
+          return a
+        }) as typeof dialog.showOpenDialog
+      }, answer)
+      const startedIn = () => app.evaluate(() => (globalThis as unknown as { startedIn?: string }).startedIn)
+      await win.evaluate(() => (window as unknown as { shell: { openFiles(): Promise<unknown> } }).shell.openFiles())
+      return startedIn()
+    }
+    const cancel = { canceled: true, filePaths: [] }
+    const documents = await ui.app.evaluate(({ app }) => app.getPath('documents'))
+
+    expect(await open(cancel)).toBe(documents)
+    expect(await open({ canceled: false, filePaths: [file] })).toBe(documents)
+    // Cancelling keeps the folder.
+    expect(await open(cancel)).toBe(path.dirname(file))
+
+    await ui.app.close()
+    ui = await launchApp(dataDir, SHELL)
+    expect(await open(cancel)).toBe(path.dirname(file))
+
+    // A folder that is gone falls back to Documents.
+    fs.rmSync(path.dirname(file), { recursive: true })
+    expect(await open(cancel)).toBe(documents)
+  })
+
   test('a config opens at its top in terminal green, read-only, and closes without asking', async () => {
     ui = await launchApp(newDataDir(), SHELL)
     const { win, app } = ui
