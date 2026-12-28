@@ -185,7 +185,14 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
 
   useEffect(() => {
     const { file } = tab
+    // ⌘-click opens a link, so selecting text never launches the browser.
+    // window.open is limited to http(s) links by the main process.
+    const openLink = (e: MouseEvent, uri: string): void => {
+      if (e.metaKey || e.ctrlKey) window.open(uri)
+    }
     const term = new Terminal({
+      // Links a program marks itself (OSC 8). xterm's own handler opens a blank window first, which is refused here.
+      linkHandler: { activate: openLink },
       fontFamily: fontStack(font.family),
       fontSize: font.size,
       cursorBlink: !file,
@@ -213,9 +220,7 @@ export default function TerminalView({ tab, visible, focused, split, zoomed, rec
     const search = new SearchAddon({ highlightLimit: HIGHLIGHT_LIMIT })
     term.loadAddon(fit)
     term.loadAddon(search)
-    // ⌘-click opens a link, so selecting text never launches the browser.
-    // window.open is limited to http(s) links by the main process.
-    term.loadAddon(new WebLinksAddon((e, uri) => (e.metaKey || e.ctrlKey) && window.open(uri)))
+    term.loadAddon(new WebLinksAddon(openLink))
     term.open(el.current!)
     fit.fit()
     termRef.current = term
