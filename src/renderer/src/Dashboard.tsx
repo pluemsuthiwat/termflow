@@ -48,6 +48,7 @@ interface Props {
   onDuplicate: (h: HostView) => void
   onDelete: (h: HostView) => Promise<void>
   onNewHost: (group?: string) => void
+  onOpenFile: () => void
   /** parent = path of the group to create the new one in ('' = top level). */
   onNewGroup: (parent?: string) => void
   onRenameGroup: (path: string) => void
@@ -362,6 +363,9 @@ export default function Dashboard(p: Props) {
             title={p.tftpRunning ? 'TFTP server is running' : 'TFTP server: share files with devices'}
           >
             <IconTransfer size={14} /> TFTP
+          </button>
+          <button className="btn with-icon" onClick={p.onOpenFile} title="Open a text or config file, read-only (⌘O)">
+            <IconFolder size={14} /> Open file
           </button>
           <div className="split-btn">
             <button className="btn primary with-icon" onClick={() => p.onNewHost(path)}>

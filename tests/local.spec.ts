@@ -437,7 +437,7 @@ test.describe('open text files', () => {
     const { win, app } = ui
     const lines = Array.from({ length: 25_000 }, (_, i) => `line ${i + 1}`)
     await pick(app, [write('sw01.cfg', ['hostname SW01', 'ip address 10.1.1.1', ...lines, 'the end'].join('\r\n'))])
-    await win.getByRole('button', { name: 'Open file' }).click()
+    await win.locator('.dash-top').getByRole('button', { name: 'Open file' }).click()
     await expect(win.locator('.tab.active .tab-title')).toHaveText('sw01.cfg')
     // The first line is still there: long files are not cut to the usual scrollback.
     await expect(activeTerm(win)).toContainText('hostname SW01')

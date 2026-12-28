@@ -1019,9 +1019,6 @@ export default function App() {
           <button className="tabbar-btn new-local" onClick={() => openLocal()} title="New terminal on this Mac" aria-label="New terminal">
             <IconPlus size={15} />
           </button>
-          <button className="tabbar-btn open-file" onClick={() => void openFiles()} title="Open a text or config file (⌘O)" aria-label="Open file">
-            <IconLogs size={14} />
-          </button>
           <ScrollRow className="tabbar-tabs">
             {views.map((v, i) => {
               const t = tabs.find((x) => x.sessionId === v.focused)
@@ -1136,6 +1133,7 @@ export default function App() {
               onDuplicate={duplicateHost}
               onDelete={deleteHost}
               onNewHost={newHost}
+              onOpenFile={() => void openFiles()}
               onNewGroup={newGroup}
               onRenameGroup={renameGroup}
               onDeleteGroup={deleteGroup}
